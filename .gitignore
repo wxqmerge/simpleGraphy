@@ -187,6 +187,14 @@ slideshow/obj/
 random/bin/
 random/dist/
 random/obj/
+# Self-contained app binaries kept beside install.exe so sendto_install is
+# portable on its own. Rebuilt with:
+#   dotnet publish slideshow -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
+sendto_install/slideshow.exe
+sendto_install/random.exe
+# Portable ExifTool for the undated-photo renames; install.exe unpacks it to
+# %USERPROFILE%\bin. From https://exiftool.org (Windows build by Oliver Betz).
+sendto_install/exiftool.zip
 # Abstra is an AI-powered process automation framework.
 # Ignore directories containing user credentials, local state, and settings.
 # Learn more at https://abstra.io/docs
