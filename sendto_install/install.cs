@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 
 class Installer
 {
@@ -40,6 +41,7 @@ class Installer
             "make_date_folders.bat",
             "move_jpg.bat",
             "make_pan.bat",
+            "name_albums.bat",
             "slideshow.bat",
             "random.bat"
         };
@@ -47,7 +49,8 @@ class Installer
         {
             "rename_dates.ps1",
             "make_date_folders.ps1",
-            "make_pan.ps1"
+            "make_pan.ps1",
+            "name_albums.ps1"
         };
         string[] stale =
         {
@@ -76,14 +79,45 @@ class Installer
         {
             ok += Copy(Path.Combine(src, p), Path.Combine(bin, p), ref fail);
         }
+
+        // bin only on purpose: a SendTo entry would be a menu item that deletes
+        // the other menu items.
+        ok += Copy(Path.Combine(src, "uninstall.bat"), Path.Combine(bin, "uninstall.bat"), ref fail);
         foreach (string d in dists)
         {
-            string sdir = Path.Combine(src, d, "dist");
-            if (!Directory.Exists(sdir)) sdir = Path.Combine(src, "..", d, "dist");
             string tdir = Path.Combine(bin, d);
-            if (!Directory.Exists(sdir))
+
+            // Preferred: the app's exe sitting right next to install.exe, so copying
+            // the sendto_install folder alone is enough to install on another machine.
+            string flat = Path.Combine(src, d + ".exe");
+            string[] distDirs =
             {
-                Console.WriteLine("MISS " + Path.GetFullPath(sdir) + "   (build it first: dotnet publish)");
+                Path.Combine(src, d, "dist"),
+                Path.Combine(src, "..", d, "dist")
+            };
+
+            if (File.Exists(flat))
+            {
+                Directory.CreateDirectory(tdir);
+                ok += Copy(flat, Path.Combine(tdir, d + ".exe"), ref fail);
+                continue;
+            }
+
+            // Fallback: a build output folder (self-contained folder or classic
+            // framework-dependent publish). Copied file-for-file.
+            string sdir = null;
+            foreach (string cand in distDirs)
+            {
+                if (File.Exists(Path.Combine(cand, d + ".exe"))) { sdir = cand; break; }
+            }
+            if (sdir == null)
+            {
+                Console.WriteLine("MISS " + d + "   looked in:");
+                Console.WriteLine("       " + Path.GetFullPath(flat));
+                foreach (string cand in distDirs)
+                    Console.WriteLine("       " + Path.GetFullPath(Path.Combine(cand, d + ".exe")));
+                Console.WriteLine("     Put " + d + ".exe next to install.exe, or build it:");
+                Console.WriteLine("       dotnet publish " + d + " -c Release -r win-x64 --self-contained true");
                 fail++;
                 continue;
             }
@@ -92,6 +126,32 @@ class Installer
             {
                 ok += Copy(f, Path.Combine(tdir, Path.GetFileName(f)), ref fail);
             }
+        }
+
+        // Portable ExifTool: shipped as a zip to keep this folder tidy. The helper
+        // scripts look for %USERPROFILE%\bin\exiftool.exe, and the Windows build
+        // needs its exiftool_files\ beside it, so the whole thing is unpacked to bin.
+        string[] zips = Directory.GetFiles(src, "exiftool*.zip");
+        if (zips.Length > 0)
+        {
+            Array.Sort(zips);
+            string zipPath = zips[zips.Length - 1];
+
+            // Replace outright. The launcher only works with the matching
+            // exiftool_files, and an old one would leave stale dlls and Perl
+            // modules mixed in with the new ones.
+            string old = Path.Combine(bin, "exiftool.exe");
+            if (File.Exists(old))
+            {
+                Console.WriteLine("UPD  replacing the ExifTool already in bin");
+                RemoveExiftool(bin);
+            }
+            ok += ExtractExiftool(zipPath, bin, ref fail);
+        }
+        else
+        {
+            Console.WriteLine("NOTE no exiftool*.zip beside install.exe -");
+            Console.WriteLine("     rename_dates / make_date_folders will skip undated photos");
         }
 
         foreach (string s in stale)
@@ -109,6 +169,62 @@ class Installer
             else Console.ReadKey();
         }
         return fail == 0 ? 0 : 2;
+    }
+
+    // Unpacks the ExifTool Windows zip into bin: drops the archive's top-level
+    // folder, renames exiftool(-k).exe to exiftool.exe, and keeps exiftool_files\
+    // next to it (the launcher cannot run without that folder).
+    static int ExtractExiftool(string zipPath, string bin, ref int fail)
+    {
+        int count = 0;
+        try
+        {
+            using (ZipArchive zip = ZipFile.OpenRead(zipPath))
+            {
+                foreach (ZipArchiveEntry e in zip.Entries)
+                {
+                    if (e.FullName.EndsWith("/")) continue;
+                    string name = e.FullName.Replace('\\', '/');
+                    int slash = name.IndexOf('/');
+                    if (slash >= 0) name = name.Substring(slash + 1);
+                    if (name == "exiftool(-k).exe") name = "exiftool.exe";
+                    else if (!name.StartsWith("exiftool_files/")) continue;
+
+                    string dest = Path.Combine(bin, name.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    e.ExtractToFile(dest, true);
+                    count++;
+                }
+            }
+            Console.WriteLine("OK   " + Path.Combine(bin, "exiftool.exe") +
+                "   (" + count + " files from " + Path.GetFileName(zipPath) + ")");
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("FAIL unpack " + Path.GetFileName(zipPath) + "   " + ex.Message);
+            fail++;
+            return 0;
+        }
+    }
+
+    // Clears an existing ExifTool out of bin before a new one is unpacked: the
+    // launcher only works with its matching exiftool_files, and leaving the old
+    // tree in place would mix two versions' dlls and Perl modules.
+    static void RemoveExiftool(string bin)
+    {
+        try
+        {
+            string exe = Path.Combine(bin, "exiftool.exe");
+            if (File.Exists(exe)) File.Delete(exe);
+            string files = Path.Combine(bin, "exiftool_files");
+            if (Directory.Exists(files)) Directory.Delete(files, true);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("FAIL remove ExifTool   " + ex.Message);
+            Console.WriteLine("     (the new one is unpacked over the top anyway)");
+        }
     }
 
     static void TryDelete(string path)

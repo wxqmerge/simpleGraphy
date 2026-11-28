@@ -18,7 +18,7 @@ $runner = @'
 $ErrorActionPreference = 'Stop'
 $src = Get-Content -Raw -LiteralPath '__CS__'
 if (Test-Path -LiteralPath '__EXE__') { Remove-Item -LiteralPath '__EXE__' -Force }
-Add-Type -TypeDefinition $src -OutputType ConsoleApplication -OutputAssembly '__EXE__' -ReferencedAssemblies 'System.dll'
+Add-Type -TypeDefinition $src -OutputType ConsoleApplication -OutputAssembly '__EXE__' -ReferencedAssemblies 'System.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll'
 if (-not (Test-Path -LiteralPath '__EXE__')) { throw 'compiler produced no output' }
 '@
 # double single quotes so apostrophes in paths survive the quoted literals below
