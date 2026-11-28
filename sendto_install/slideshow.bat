@@ -2,8 +2,9 @@
 setlocal
 set "BIN_DIR=%USERPROFILE%\bin"
 set "SCRIPT_DIR=%~dp0"
-REM Find slideshow.exe: %USERPROFILE%\bin\slideshow, then repo dist (next to or above this .bat)
+REM Find slideshow.exe: %USERPROFILE%\bin\slideshow, then next to this .bat, then repo dist (next to or above this .bat)
 set "EXE=%BIN_DIR%\slideshow\slideshow.exe"
+if not exist "%EXE%" set "EXE=%SCRIPT_DIR%slideshow.exe"
 if not exist "%EXE%" set "EXE=%SCRIPT_DIR%slideshow\dist\slideshow.exe"
 if not exist "%EXE%" set "EXE=%SCRIPT_DIR%..\slideshow\dist\slideshow.exe"
 
@@ -25,6 +26,13 @@ REM  OPTIONS
 REM    <folder>          Photo directory (default: native folder picker)
 REM    <seconds>         Slide interval in seconds (default: 5)
 REM    -h, -?, /?, --help   Show help
+REM
+REM  KEYS IN THE SLIDESHOW
+REM    Space / Enter     Play or pause
+REM    Left / Right      Previous / next photo
+REM    S                 Next screen (multi-monitor)
+REM    E                 Open the current photo in Explorer
+REM    Esc               Quit
 REM
 REM  INSTALL
 REM    Run install.exe to place this file in %USERPROFILE%\bin and
@@ -63,6 +71,9 @@ echo   folder               Slideshow the given folder
 echo   folder seconds       Slideshow with a slide interval in seconds
 echo   -h, -?, /?, --help  Show this help
 echo.
+echo In the slideshow: Space plays/pauses, Left/Right step, S next screen,
+echo                   E opens the current photo in Explorer, Esc quits.
+echo.
 echo Sequential photo slideshow (%USERPROFILE%\bin\slideshow\slideshow.exe).
 echo Drop a folder (or a file, to use its folder) onto this .bat, or
 echo right-click a folder and Send to slideshow.bat.
@@ -73,6 +84,7 @@ REM --- Run ---
 if not exist "%EXE%" (
     echo ERROR: slideshow.exe not found.
     echo   Looked in: %BIN_DIR%\slideshow
+    echo              %SCRIPT_DIR%slideshow.exe
     echo              %SCRIPT_DIR%slideshow\dist
     echo              %SCRIPT_DIR%..\slideshow\dist
     echo Run sendto_install\install.exe first, or build the app.
