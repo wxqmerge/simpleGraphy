@@ -234,3 +234,9 @@ _pan_test/
 /*.JPG
 /*.jpg
 /ramblers/*.zip
+# ...and photos dropped in there directly: ramblers/ is an album download
+# folder, only code belongs in git
+/ramblers/*.jpg
+/ramblers/*.JPG
+/ramblers/*.heic
+/ramblers/*.HEIC
