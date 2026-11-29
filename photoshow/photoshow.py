@@ -68,6 +68,7 @@ SDL_INIT_VIDEO = 0x00000020
 SDL_WINDOW_SHOWN = 0x00000004
 SDL_WINDOW_FULLSCREEN = 0x00000001
 SDL_WINDOW_FULLSCREEN_DESKTOP = 0x00001000
+SDL_WINDOW_ALLOW_HIGHDPI = 0x00002000
 SDL_RENDERER_ACCELERATED = 0x00000002
 SDL_RENDERER_PRESENTVSYNC = 0x00000004
 SDL_RENDERER_SOFTWARE = 0x00000001
@@ -182,6 +183,9 @@ class SDL2:
                              ctypes.c_char_p, required=False)
         self._rinfo = decl('SDL_GetRendererInfo', [ctypes.c_void_p, ctypes.c_void_p],
                            required=False)
+        self._outsz = decl('SDL_GetRendererOutputSize',
+                           [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p],
+                           ctypes.c_int, required=False)
         if lib.SDL_Init(SDL_INIT_VIDEO) != 0:
             sys.exit(f"SDL_Init failed: {self._err()}  (no display? try "
                      f"SDL_VIDEODRIVER=dummy --shot, or startx)")
@@ -212,6 +216,19 @@ class SDL2:
         if self._mode(index, mode) != 0:
             return 0, 0
         return struct.unpack_from('<ii', mode.raw, 4)
+
+    def output_size(self):
+        """Pixel size of the drawing surface. Under a scaled Wayland session (or
+        HiDPI X11) this is NOT the window's logical size: SDL reports display
+        bounds in logical pixels while the surface is logical x scale. Drawing
+        at the logical size and letting the compositor stretch it is exactly
+        what soft, low-resolution photos on a 4K panel look like."""
+        if not (self._outsz and getattr(self, 'rnd', None)):
+            return 0, 0
+        w, h = ctypes.c_int(0), ctypes.c_int(0)
+        if self._outsz(self.rnd, ctypes.byref(w), ctypes.byref(h)) != 0:
+            return 0, 0
+        return w.value, h.value
 
     def version(self):
         """SDL2 version as (major, minor, patch)."""
@@ -270,8 +287,9 @@ class SDL2:
         return self.renderer_info()[0]
 
     def open(self, title, w, h, x=0, y=0, desktop=False):
-        flags = SDL_WINDOW_SHOWN | (SDL_WINDOW_FULLSCREEN_DESKTOP if desktop
-                                    else SDL_WINDOW_FULLSCREEN)
+        flags = (SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI
+                 | (SDL_WINDOW_FULLSCREEN_DESKTOP if desktop
+                    else SDL_WINDOW_FULLSCREEN))
         self.win = self.lib.SDL_CreateWindow(title.encode(), x, y, w, h, flags)
         if not self.win:
             sys.exit(f"SDL_CreateWindow failed: {self._err()}")
@@ -470,23 +488,34 @@ def build_info(path, size):
     return parts
 
 
-def load_oriented(path, max_side):
-    """Decode with Pillow, applying EXIF orientation. Image.draft lets JPEGs and
-    HEIFs decode near the size we need instead of at full resolution."""
-    with Image.open(path) as im:
-        try:
-            im.draft(None, (max_side, max_side))
-        except Exception:
-            pass
-        im.load()
-        im = ImageOps.exif_transpose(im)
-        if im.mode in ('RGBA', 'LA', 'P', 'PA'):
-            base = Image.new('RGBA', im.size, (0, 0, 0, 255))
-            base.paste(im.convert('RGBA'), (0, 0))
-            im = base
-        elif im.mode != 'RGB':
-            im = im.convert('RGB')
-        return im.convert('RGBA')
+def load_oriented(path, want):
+    """Decode with Pillow and apply EXIF orientation.
+
+    Image.draft lets a JPEG decode at a reduced DCT scale, which is a genuine
+    saving - but only while that scale still covers the screen. Ask for twice
+    what we need, and if the decoder still came back smaller than the surface,
+    re-decode without draft: upscaling a half-size decode is exactly the soft
+    picture people notice on a 4K panel.
+    """
+    for attempt in (0, 1):
+        with Image.open(path) as im:
+            if attempt == 0:
+                try:
+                    im.draft(None, (want * 2, want * 2))
+                except Exception:
+                    pass
+            im.load()
+            im = ImageOps.exif_transpose(im)
+            if attempt == 0 and max(im.size) < want:
+                continue
+            if im.mode in ('RGBA', 'LA', 'P', 'PA'):
+                base = Image.new('RGBA', im.size, (0, 0, 0, 255))
+                base.paste(im.convert('RGBA'), (0, 0))
+                im = base
+            elif im.mode != 'RGB':
+                im = im.convert('RGB')
+            return im.convert('RGBA')
+    raise ValueError(f'could not decode {path}')
 
 
 def wrap_path(path, keep=48):
@@ -555,7 +584,10 @@ def render_frame(photo, path, index, total, info, paused, font, target):
         tw, th = target
         sc = min(tw / photo.width, th / photo.height)
         nw, nh = max(1, int(photo.width * sc)), max(1, int(photo.height * sc))
-        fitted = photo.resize((nw, nh), Image.BILINEAR)
+        down = nw < photo.width and nh < photo.height
+        # Lanczos when shrinking (keeps detail, no shimmer); bilinear is plenty
+        # when we are only enlarging.
+        fitted = photo.resize((nw, nh), Image.LANCZOS if down else Image.BILINEAR)
         canvas.paste(fitted, ((tw - nw) // 2, (th - nh) // 2))
     lines = [f'{index + 1}/{total}']
     lines += wrap_path(path)
@@ -700,7 +732,7 @@ def main(argv=None):
             ww, hh = a.geometry.lower().split('x', 1)
             w, h = int(ww), int(hh)
         target = (w, h)
-        photo, info = load_and_info(images[pos], max(w, h) * 2)
+        photo, info = load_and_info(images[pos], max(w, h))
         font = pick_font(a.font, max(18, h // 40))
         frame = render_frame(photo, images[pos], pos, len(images), info, True,
                              font, target)
@@ -739,10 +771,28 @@ def main(argv=None):
             print(f'  display bounds were empty, using mode {sw}x{sh}')
         if windowed:
             sw, sh = win_w, win_h
+        requested = (sw, sh)
         font = pick_font(a.font, max(18, sh // 40))
         sdl.open(title, sw, sh, sx, sy, desktop=not windowed)
-        print(f'  display: {name} {sw}x{sh} at {sx},{sy}'
-              + ('  (windowed)' if windowed else ''))
+        ow, oh = sdl.output_size()
+        if ow and oh and (ow, oh) != requested and (
+                not windowed or (ow >= sw and oh >= sh)):
+            # The surface, not the mode, is what gets shown. On a scaled session
+            # (Wayland output scale, HiDPI) drawing at the smaller logical size
+            # lets the compositor resample us: that is soft text and soft photos
+            # on a 4K panel. So draw at the surface size, and say plainly when
+            # the session is the one shrinking it.
+            scale = ow / requested[0]
+            note = '' if scale >= 1 else (
+                f' - the session is scaling by {1 / scale:.2f}, so set the '
+                f'desktop scale to 100% for pixel-exact output')
+            print(f'  display: {name} window {requested[0]}x{requested[1]}, '
+                  f'drawing surface {ow}x{oh}: drawing at surface size{note}')
+            sw, sh = ow, oh
+            font = pick_font(a.font, max(18, sh // 40))
+        else:
+            print(f'  display: {name} {sw}x{sh} at {sx},{sy}'
+                  + ('  (windowed)' if windowed else ''))
 
     open_on(0)
     if a.verbose:
@@ -760,8 +810,12 @@ def main(argv=None):
     def load_at(i):
         nonlocal photo, info
         try:
-            photo = load_oriented(images[i], max(sw, sh) * 2)
+            photo = load_oriented(images[i], max(sw, sh))
             info = build_info(images[i], photo.size)
+            if a.verbose and max(photo.size) < max(sw, sh):
+                print(f'  note: {os.path.basename(images[i])} decodes to '
+                      f'{photo.size[0]}x{photo.size[1]} which is smaller than the '
+                      f'{sw}x{sh} surface, so it is enlarged', flush=True)
         except Exception as exc:
             print(f'  cannot load {images[i]}: {type(exc).__name__}: {exc}',
                   file=sys.stderr)
@@ -831,14 +885,16 @@ def main(argv=None):
                 last = time.monotonic()
             elif kind == 'window':
                 ev, d1, d2 = rest
-                # A compositor resize or mode change (common on Wayland): follow it
-                # instead of keeping a stale letterbox size.
-                if (ev in (SDL_WINDOWEVENT_RESIZED, SDL_WINDOWEVENT_SIZE_CHANGED)
-                        and d1 > 64 and d2 > 64 and (d1, d2) != (sw, sh)):
-                    sw, sh = d1, d2
-                    font = pick_font(a.font, max(18, sh // 40))
-                    load_at(pos)
-                    draw()
+                # A compositor resize or mode change (common on Wayland): follow
+                # it, and trust the surface size over the logical window size.
+                if ev in (SDL_WINDOWEVENT_RESIZED, SDL_WINDOWEVENT_SIZE_CHANGED):
+                    ow, oh = sdl.output_size()
+                    nw, nh = (ow, oh) if (ow > 64 and oh > 64) else (d1, d2)
+                    if nw > 64 and nh > 64 and (nw, nh) != (sw, sh):
+                        sw, sh = nw, nh
+                        font = pick_font(a.font, max(18, sh // 40))
+                        load_at(pos)          # decoded for the new surface
+                        draw()
 
         if is_playing and time.monotonic() - last >= interval:
             last = time.monotonic()
@@ -851,8 +907,8 @@ def main(argv=None):
     return 0
 
 
-def load_and_info(path, max_side):
-    photo = load_oriented(path, max_side)
+def load_and_info(path, want):
+    photo = load_oriented(path, want)
     return photo, build_info(path, photo.size)
 
 
