@@ -424,6 +424,14 @@ def build_info(path, size):
                 ifd = exif.get_ifd(0x8769)
             except Exception:
                 ifd = {}
+            if not ifd:
+                # Older Pillow (Ubuntu 22.04 ships 9.0.1) may not reach the
+                # sub-IFD this way. _getexif() returns a flat dict that already
+                # merges it, and has worked on every Pillow version.
+                try:
+                    ifd = im._getexif() or {}
+                except Exception:
+                    ifd = {}
             make = (exif.get(271) or '').strip()
             model = (exif.get(272) or '').strip()
             camera = ' '.join(x for x in (make, model) if x) or None
@@ -589,9 +597,11 @@ def check_report(a, images, root):
     before blaming the viewer for a black screen."""
     print(f'python      {platform.python_version()}  ({sys.executable})')
     print(f'platform    {platform.system()} {platform.release()} {platform.machine()}')
+    pv = tuple(int(x) for x in PIL.__version__.split('.')[:2] if x.isdigit())
     print(f'Pillow      {PIL.__version__}'
-          + ('  (fine)' if tuple(map(int, PIL.__version__.split(".")[:2])) >= (9, 1)
-             else '  (old; 9.1+ wanted for EXIF sub-IFDs)'))
+          + ('' if pv >= (9, 1) else
+             '  (pre-9.1: EXIF read through _getexif instead of get_ifd, which is '
+             + ('present' if hasattr(Image.Exif, 'get_ifd') else 'absent') + ')'))
     print(f'HEIC/HEIF   ' + (f'yes, pillow-heif {getattr(pillow_heif, "__version__", "?")}'
                              if HAVE_HEIF else
                              'NO - pip install pillow-heif (or PYTHONPATH to a lib dir)'))
