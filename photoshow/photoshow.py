@@ -577,18 +577,25 @@ def compose(canvas, lines, font, pad, offsets, shadow_rgb):
     return Image.alpha_composite(canvas, layer)
 
 
+def fit_size(photo_size, target):
+    """What size the photo is actually drawn at, letterboxed inside target. A
+    portrait photo on a 16:9 screen is limited by height: on 3840x2160 it is
+    only 1440 wide, which is correct but easy to mistake for low resolution."""
+    tw, th = target
+    sc = min(tw / photo_size[0], th / photo_size[1])
+    return max(1, int(photo_size[0] * sc)), max(1, int(photo_size[1] * sc))
+
+
 def render_frame(photo, path, index, total, info, paused, font, target):
     """Letterbox the photo on black inside `target`, then overlay the text."""
     canvas = Image.new('RGBA', target, (0, 0, 0, 255))
     if photo is not None:
-        tw, th = target
-        sc = min(tw / photo.width, th / photo.height)
-        nw, nh = max(1, int(photo.width * sc)), max(1, int(photo.height * sc))
+        nw, nh = fit_size(photo.size, target)
         down = nw < photo.width and nh < photo.height
         # Lanczos when shrinking (keeps detail, no shimmer); bilinear is plenty
         # when we are only enlarging.
         fitted = photo.resize((nw, nh), Image.LANCZOS if down else Image.BILINEAR)
-        canvas.paste(fitted, ((tw - nw) // 2, (th - nh) // 2))
+        canvas.paste(fitted, ((target[0] - nw) // 2, (target[1] - nh) // 2))
     lines = [f'{index + 1}/{total}']
     lines += wrap_path(path)
     lines += info
@@ -791,7 +798,8 @@ def main(argv=None):
             sw, sh = ow, oh
             font = pick_font(a.font, max(18, sh // 40))
         else:
-            print(f'  display: {name} {sw}x{sh} at {sx},{sy}'
+            got = (f', surface {ow}x{oh}' if ow and oh else ', surface unknown')
+            print(f'  display: {name} {sw}x{sh} at {sx},{sy}{got}'
                   + ('  (windowed)' if windowed else ''))
 
     open_on(0)
@@ -828,7 +836,11 @@ def main(argv=None):
         sdl.title(f'{title} - {name} - {os.path.basename(images[pos])} '
                   f'({pos + 1}/{len(images)})')
         if a.verbose:
-            print(f'{pos + 1}/{len(images)}  {images[pos]}', flush=True)
+            src = f'{photo.size[0]}x{photo.size[1]}' if photo else 'no image'
+            drawn = (f'{fit_size(photo.size, (sw, sh))[0]}x'
+                     f'{fit_size(photo.size, (sw, sh))[1]}') if photo else '-'
+            print(f'{pos + 1}/{len(images)}  decoded {src}  drawn {drawn} '
+                  f'on {sw}x{sh}  {images[pos]}', flush=True)
 
     load_at(pos)
     draw()
