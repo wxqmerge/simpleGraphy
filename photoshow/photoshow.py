@@ -1,0 +1,850 @@
+#!/usr/bin/env python3
+"""photoshow.py - fullscreen photo viewer for Linux, the port of slideshow.exe
+and random.exe.
+
+Same behaviour as the Windows apps, same overlay, same keys, and the same two
+modes in one file (--random is the difference between them) so the overlay code
+cannot drift apart the way the two C# copies did.
+
+  photoshow.py FOLDER [SECONDS]            sequential (slideshow.exe)
+  photoshow.py FOLDER [SECONDS] --random   shuffled (random.exe)
+  photoshow.py FOLDER --check              what this machine has (Pillow, SDL2, displays)
+  photoshow.py FOLDER --verbose            log each photo as it is shown
+
+Keys
+  Space / Enter   play or pause
+  Left / Right    previous / next
+  S               next display
+  E               open the photo's folder (xdg-open, else copy the path)
+  Esc             quit
+  mouse           left next, right previous; clicking also copies the path
+
+Every line is drawn as white text over a dark drop shadow, because a line that
+crosses a bright sky is unreadable any other way.
+
+No pip packages are needed: SDL2 comes from the system libSDL2 via ctypes, and
+drawing uses Pillow. HEIC/HEIF also works when pillow-heif is importable, which
+is the case with PYTHONPATH pointed at the isolated libs:
+
+  PYTHONPATH=~/heic_tools/lib ./run_slideshow.sh /data/www/www_sothh/galleries 8
+
+Without a display you can still see exactly what the overlay would look like:
+
+  SDL_VIDEODRIVER=dummy photoshow.py FOLDER --shot /tmp/frame.png --geometry 1920x1080
+
+Requires a display for real use: a monitor plus an X session, or
+SDL_VIDEODRIVER=kmsdrm with the user in the video/render groups.
+"""
+
+import argparse
+import ctypes
+import ctypes.util
+import os
+import platform
+import random
+import shutil
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+try:
+    import PIL
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+except ImportError as exc:
+    sys.exit(f"needs Pillow (PYTHONPATH=~/heic_tools/lib): {exc}")
+
+try:                                     # optional: HEIC support
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+    HAVE_HEIF = True
+except Exception:
+    HAVE_HEIF = False
+
+# ---------------------------------------------------------------- SDL2 binding
+
+SDL_INIT_VIDEO = 0x00000020
+SDL_WINDOW_SHOWN = 0x00000004
+SDL_WINDOW_FULLSCREEN = 0x00000001
+SDL_WINDOW_FULLSCREEN_DESKTOP = 0x00001000
+SDL_RENDERER_ACCELERATED = 0x00000002
+SDL_RENDERER_PRESENTVSYNC = 0x00000004
+SDL_RENDERER_SOFTWARE = 0x00000001
+# 32-bit pixel formats. The values below are SDL's own (printed by --check and
+# confirmed against SDL_GetRendererInfo().texture_formats on a real libSDL2),
+# because hand-decoding SDL_DEFINE_PIXELFORMAT is easy to get wrong.
+#
+# These are PACKED formats: the name describes the 32-bit VALUE, so the byte
+# order in memory depends on the CPU. Pillow hands us R,G,B,A in memory, which
+# is ABGR8888 on a little-endian machine and RGBA8888 on a big-endian one.
+SDL_PIXELFORMAT_ARGB8888 = 0x16362004    # value A,R,G,B
+SDL_PIXELFORMAT_RGBA8888 = 0x16462004    # value R,G,B,A
+SDL_PIXELFORMAT_ABGR8888 = 0x16762004    # value A,B,G,R
+SDL_PIXELFORMAT_BGRA8888 = 0x16862004    # value B,G,R,A
+
+
+def rgba_format():
+    """The format whose BYTES IN MEMORY are R,G,B,A - what Pillow gives us."""
+    return SDL_PIXELFORMAT_ABGR8888 if sys.byteorder == 'little' else SDL_PIXELFORMAT_RGBA8888
+
+
+def pixel_bytes(img, fmt):
+    """Raw bytes of an RGBA image, channels shuffled into the order that format
+    means on this CPU. Pillow has no BGRA/ABGR modes, so re-merge instead."""
+    r, g, b, a = img.split()
+    if sys.byteorder == 'little':
+        want = {SDL_PIXELFORMAT_ABGR8888: None,            # memory R,G,B,A
+                SDL_PIXELFORMAT_BGRA8888: (a, r, g, b),    # memory A,R,G,B
+                SDL_PIXELFORMAT_ARGB8888: (b, g, r, a),    # memory B,G,R,A
+                SDL_PIXELFORMAT_RGBA8888: (a, b, g, r)}.get(fmt)
+    else:
+        want = {SDL_PIXELFORMAT_RGBA8888: None,            # memory R,G,B,A
+                SDL_PIXELFORMAT_ARGB8888: (a, r, g, b),    # memory A,R,G,B
+                SDL_PIXELFORMAT_ABGR8888: (a, b, g, r),    # memory A,B,G,R
+                SDL_PIXELFORMAT_BGRA8888: (b, g, r, a)}.get(fmt)
+    if want is None:
+        return img.tobytes()
+    return Image.merge('RGBA', want).tobytes()
+SDL_QUIT = 0x100
+SDL_WINDOWEVENT = 0x200
+SDL_WINDOWEVENT_RESIZED = 5
+SDL_WINDOWEVENT_SIZE_CHANGED = 16
+SDL_KEYDOWN = 0x300
+SDL_MOUSEBUTTONDOWN = 0x401
+SDLK_ESCAPE, SDLK_RETURN, SDLK_SPACE = 27, 13, 32
+SDLK_LEFT, SDLK_RIGHT = 0x40000000 | 80, 0x40000000 | 79
+SDLK_UP, SDLK_DOWN = 0x40000000 | 82, 0x40000000 | 81
+
+
+class SDL2:
+    """Just enough SDL2 for a window, a texture and the event queue."""
+
+    def __init__(self):
+        name = ctypes.util.find_library('SDL2') or 'libSDL2-2.0.so.0'
+        try:
+            self.lib = ctypes.CDLL(name)
+        except OSError as exc:
+            sys.exit(f"cannot load libSDL2 ({name}): {exc}")
+        lib = self.lib
+
+        def decl(name, argtypes=None, restype=None, required=True):
+            """Give a function its prototype. Distro SDL2 builds do not all
+            export the same set (Ubuntu's omits SDL_GetRendererName), so only
+            what the show cannot run without is required; the diagnostics that
+            are missing simply report '?'. Returns the function or None."""
+            try:
+                fn = getattr(lib, name)
+            except AttributeError:
+                if required:
+                    sys.exit(f'this libSDL2 does not export {name} - install the '
+                             f'standard libsdl2 package')
+                return None
+            if argtypes is not None:
+                fn.argtypes = argtypes
+            if restype is not None:
+                fn.restype = restype
+            return fn
+
+        decl('SDL_Init', [ctypes.c_uint32], ctypes.c_int)
+        decl('SDL_GetError', [], ctypes.c_char_p)
+        decl('SDL_CreateWindow', [ctypes.c_char_p, ctypes.c_int, ctypes.c_int,
+                                  ctypes.c_int, ctypes.c_int, ctypes.c_uint32],
+             ctypes.c_void_p)
+        decl('SDL_CreateRenderer', [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32],
+             ctypes.c_void_p)
+        decl('SDL_CreateTexture', [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int], ctypes.c_void_p)
+        decl('SDL_UpdateTexture', [ctypes.c_void_p, ctypes.c_void_p,
+                                   ctypes.c_void_p, ctypes.c_int])
+        decl('SDL_RenderCopy', [ctypes.c_void_p] * 4)
+        decl('SDL_RenderPresent', [ctypes.c_void_p])
+        decl('SDL_SetWindowTitle', [ctypes.c_void_p, ctypes.c_char_p])
+        decl('SDL_SetClipboardText', [ctypes.c_char_p])
+        decl('SDL_GetNumVideoDisplays', [], ctypes.c_int)
+        decl('SDL_GetDisplayName', [ctypes.c_int], ctypes.c_char_p)
+        decl('SDL_GetDisplayBounds', [ctypes.c_int, ctypes.c_void_p])
+        decl('SDL_PollEvent', [ctypes.c_void_p], ctypes.c_int)
+        decl('SDL_DestroyTexture', [ctypes.c_void_p])
+        decl('SDL_DestroyRenderer', [ctypes.c_void_p])
+        decl('SDL_DestroyWindow', [ctypes.c_void_p])
+        decl('SDL_Quit', [])
+        # optional, used only by --check and by the display-size fallback
+        self._mode = decl('SDL_GetCurrentDisplayMode', [ctypes.c_int, ctypes.c_void_p],
+                          ctypes.c_int, required=False)
+        self._ver = decl('SDL_GetVersion', [ctypes.c_void_p], required=False)
+        self._ndrivers = decl('SDL_GetNumVideoDrivers', [], ctypes.c_int, required=False)
+        self._driver = decl('SDL_GetVideoDriver', [ctypes.c_int], ctypes.c_char_p,
+                            required=False)
+        self._curdriver = decl('SDL_GetCurrentVideoDriver', [], ctypes.c_char_p,
+                               required=False)
+        self._fmtname = decl('SDL_GetPixelFormatName', [ctypes.c_uint32],
+                             ctypes.c_char_p, required=False)
+        self._rinfo = decl('SDL_GetRendererInfo', [ctypes.c_void_p, ctypes.c_void_p],
+                           required=False)
+        if lib.SDL_Init(SDL_INIT_VIDEO) != 0:
+            sys.exit(f"SDL_Init failed: {self._err()}  (no display? try "
+                     f"SDL_VIDEODRIVER=dummy --shot, or startx)")
+        # SDL_Event is 56 bytes; fields are read by offset rather than by
+        # declaring the whole union.
+        self.event = ctypes.create_string_buffer(56)
+
+    def _err(self):
+        e = self.lib.SDL_GetError()
+        return e.decode('utf-8', 'replace') if e else '?'
+
+    def displays(self):
+        """[(name, x, y, w, h)] for every connected display."""
+        out = []
+        rect = (ctypes.c_int * 4)()
+        for i in range(max(0, self.lib.SDL_GetNumVideoDisplays())):
+            if self.lib.SDL_GetDisplayBounds(i, rect) == 0:
+                nm = self.lib.SDL_GetDisplayName(i) or b''
+                out.append((nm.decode('utf-8', 'replace') or f'display {i}', *list(rect)))
+        return out
+
+    def display_mode(self, index):
+        """(w, h) from the display mode. Some Wayland compositors report 0x0
+        bounds until xdg-output tells them the geometry, so ask the mode too."""
+        if not self._mode:
+            return 0, 0
+        mode = ctypes.create_string_buffer(32)     # format@0, w@4, h@8, refresh@12
+        if self._mode(index, mode) != 0:
+            return 0, 0
+        return struct.unpack_from('<ii', mode.raw, 4)
+
+    def version(self):
+        """SDL2 version as (major, minor, patch)."""
+        if not self._ver:
+            return (0, 0, 0)
+        v = ctypes.create_string_buffer(16)        # 3 bytes + pad + build pointer
+        self._ver(v)
+        return tuple(v.raw[0:3])
+
+    def video_drivers(self):
+        if not (self._ndrivers and self._driver):
+            return []
+        out = []
+        for i in range(self._ndrivers()):
+            d = self._driver(i) or b''
+            out.append(d.decode())
+        return out
+
+    def current_driver(self):
+        if not self._curdriver:
+            return 'unknown'
+        d = self._curdriver() or b''
+        return d.decode() or 'none'
+
+    def format_name(self, fmt):
+        """SDL's own name for a pixel-format constant: tells us at a glance
+        whether the numbers in this file are right."""
+        if not self._fmtname:
+            return '?'
+        n = self._fmtname(fmt) or b''
+        return n.decode('utf-8', 'replace') or '?'
+
+    def renderer_info(self):
+        """(name, [texture formats]) of the current renderer. SDL_RendererInfo
+        starts with a pointer-sized name, so the offsets shift on 32-bit."""
+        if not (self._rinfo and getattr(self, 'rnd', None)):
+            return '?', []
+        info = ctypes.create_string_buffer(128)
+        if self._rinfo(self.rnd, info) != 0:
+            return '?', []
+        raw = info.raw
+        p = ctypes.sizeof(ctypes.c_void_p)
+        name = '?'
+        ptr = struct.unpack_from('<Q' if p == 8 else '<I', raw, 0)[0]
+        if ptr:
+            got = ctypes.cast(ptr, ctypes.c_char_p).value
+            if got:
+                name = got.decode('utf-8', 'replace')
+        n = min(struct.unpack_from('<I', raw, p + 4)[0], 16)
+        fmts = list(struct.unpack_from('<%dI' % n, raw, p + 8)) if n else []
+        return name, fmts
+
+    def renderer_name(self):
+        if not getattr(self, 'rnd', None):
+            return 'none'
+        return self.renderer_info()[0]
+
+    def open(self, title, w, h, x=0, y=0, desktop=False):
+        flags = SDL_WINDOW_SHOWN | (SDL_WINDOW_FULLSCREEN_DESKTOP if desktop
+                                    else SDL_WINDOW_FULLSCREEN)
+        self.win = self.lib.SDL_CreateWindow(title.encode(), x, y, w, h, flags)
+        if not self.win:
+            sys.exit(f"SDL_CreateWindow failed: {self._err()}")
+        for flags in (SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC,
+                      SDL_RENDERER_ACCELERATED, SDL_RENDERER_SOFTWARE):
+            self.rnd = self.lib.SDL_CreateRenderer(self.win, -1, flags)
+            if self.rnd:
+                break
+        if not self.rnd:
+            sys.exit(f"SDL_CreateRenderer failed: {self._err()}")
+        self.tex = None
+        self.tex_size = None
+        self.tex_fmt = None
+
+    def show(self, img):
+        """Blit a Pillow RGBA image sized to the window."""
+        if getattr(self, 'win', None) is None or getattr(self, 'rnd', None) is None:
+            return                                   # window torn down already
+        w, h = img.size
+        if self.tex is None or self.tex_size != (w, h):
+            if self.tex:
+                self.lib.SDL_DestroyTexture(self.tex)
+                self.tex, self.tex_size, self.tex_fmt = None, None, None
+            cands = [rgba_format()]
+            for f in (SDL_PIXELFORMAT_ABGR8888, SDL_PIXELFORMAT_RGBA8888,
+                      SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_BGRA8888):
+                if f not in cands:
+                    cands.append(f)
+            for fmt in cands:
+                self.tex = self.lib.SDL_CreateTexture(self.rnd, fmt, 0, w, h)  # STATIC
+                if self.tex:
+                    self.tex_fmt = fmt
+                    break
+            if not self.tex:
+                sys.exit(f"SDL_CreateTexture failed: {self._err()}")
+            self.tex_size = (w, h)
+        if img.mode != 'RGBA':
+            img = img.convert('RGBA')
+        data = pixel_bytes(img, self.tex_fmt)
+        buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
+        if self.lib.SDL_UpdateTexture(self.tex, None, buf, w * 4) != 0:
+            print(f"  UpdateTexture failed: {self._err()}", file=sys.stderr)
+            return
+        self.lib.SDL_RenderCopy(self.rnd, self.tex, None, None)
+        self.lib.SDL_RenderPresent(self.rnd)
+
+    def title(self, text):
+        if getattr(self, 'win', None):
+            self.lib.SDL_SetWindowTitle(self.win, text.encode('utf-8', 'replace'))
+
+    def clipboard(self, text):
+        self.lib.SDL_SetClipboardText(text.encode('utf-8', 'replace'))
+
+    def pump(self):
+        """Yield ('quit',) / ('key', sym) / ('mouse', button) / ('window', ev, w, h)
+        for pending events. SDL_Event is 56 bytes; fields come out at the offsets
+        from SDL_events.h, unpacked explicitly (little- and big-endian both work
+        because SDL uses the native order)."""
+        while True:
+            n = self.lib.SDL_PollEvent(ctypes.byref(self.event))
+            if not n:
+                return
+            raw = self.event.raw
+            etype = struct.unpack_from('<I', raw, 0)[0]
+            if etype == SDL_QUIT:
+                yield ('quit',)
+            elif etype == SDL_KEYDOWN:
+                # SDL_KeyboardEvent: state@12, keysym.scancode@16, keysym.sym@20
+                yield ('key', struct.unpack_from('<i', raw, 20)[0])
+            elif etype == SDL_MOUSEBUTTONDOWN:
+                # SDL_MouseButtonEvent: x@12, y@16, button@20, state@21
+                yield ('mouse', struct.unpack_from('<B', raw, 20)[0])
+            elif etype == SDL_WINDOWEVENT:
+                # SDL_WindowEvent: event@12, padding, data1@16, data2@20
+                ev = struct.unpack_from('<B', raw, 12)[0]
+                d1, d2 = struct.unpack_from('<ii', raw, 16)
+                yield ('window', ev, d1, d2)
+
+    def close_window(self):
+        """Tear down the window so it can be reopened on another display."""
+        if getattr(self, 'tex', None):
+            self.lib.SDL_DestroyTexture(self.tex)
+            self.tex, self.tex_size, self.tex_fmt = None, None, None
+        if getattr(self, 'rnd', None):
+            self.lib.SDL_DestroyRenderer(self.rnd)
+            self.rnd = None
+        if getattr(self, 'win', None):
+            self.lib.SDL_DestroyWindow(self.win)
+            self.win = None
+
+    def close(self):
+        self.close_window()
+        self.lib.SDL_Quit()
+
+
+# ------------------------------------------------------------------- scanning
+
+IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff',
+              '.webp', '.jfif'}
+if HAVE_HEIF:
+    IMAGE_EXTS |= {'.heic', '.heif'}
+
+
+def collect(root):
+    """Recursive image list, skipping hidden/unreadable directories, like the apps."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in sorted(dirnames)
+                       if not d.startswith('.') and d.lower() not in ('thumbs',)]
+        for name in sorted(filenames):
+            if os.path.splitext(name)[1].lower() in IMAGE_EXTS:
+                out.append(os.path.join(dirpath, name))
+    return out
+
+
+# ---------------------------------------------------------------------- EXIF
+
+def human_size(n):
+    if n >= 1073741824:
+        return f'{n / 1073741824:.1f} GB'
+    if n >= 1048576:
+        return f'{n / 1048576:.1f} MB'
+    if n >= 1024:
+        return f'{n / 1024:.0f} KB'
+    return f'{n} B'
+
+
+def num(v):
+    """EXIF rationals arrive as Fraction/int/str; give back a float or None."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f else None           # drop NaN
+
+
+def build_info(path, size):
+    """Overlay lines after the path: dimensions, size, camera, lens, f-stop,
+    shutter, ISO, exposure bias. Anything missing is simply left out."""
+    parts = [f'{size[0]}x{size[1]}']
+    try:
+        parts.append(human_size(os.path.getsize(path)))
+    except OSError:
+        pass
+    camera = focal = aperture = shutter = iso = bias = None
+    try:
+        with Image.open(path) as im:
+            exif = im.getexif()
+            try:                            # the Exif sub-IFD holds the shooting data
+                ifd = exif.get_ifd(0x8769)
+            except Exception:
+                ifd = {}
+            make = (exif.get(271) or '').strip()
+            model = (exif.get(272) or '').strip()
+            camera = ' '.join(x for x in (make, model) if x) or None
+            eq = ifd.get(41989) or exif.get(41989)
+            if eq and num(eq):
+                focal = f'{int(num(eq))}mm (35mm equiv)'
+            else:
+                fl = ifd.get(37386) or exif.get(37386)
+                if num(fl):
+                    focal = f'{num(fl):g}mm'
+            et = ifd.get(33434) or exif.get(33434)
+            sec = num(et)
+            if sec and sec > 0:
+                shutter = (f'{sec:g} s' if sec >= 1
+                           else f'1/{round(1 / sec):g} s')
+            fn = num(ifd.get(33437) or exif.get(33437))
+            if fn and fn > 0:
+                aperture = f'f/{fn:g}'
+            raw_iso = ifd.get(34855) or exif.get(34855)
+            if isinstance(raw_iso, (list, tuple)) and raw_iso:
+                raw_iso = raw_iso[0]
+            try:
+                if raw_iso is not None and int(raw_iso) > 0:
+                    iso = f'ISO {int(raw_iso)}'
+            except (TypeError, ValueError):
+                pass
+            ev = num(ifd.get(37380) or exif.get(37380))
+            if ev is not None and abs(ev) > 0.01:
+                bias = f'{ev:+g} EV'
+    except Exception as exc:
+        print(f'  exif read failed for {path}: {type(exc).__name__}: {exc}',
+              file=sys.stderr)
+    for v in (camera, focal, aperture, shutter, iso, bias):
+        if v:
+            parts.append(v)
+    return parts
+
+
+def load_oriented(path, max_side):
+    """Decode with Pillow, applying EXIF orientation. Image.draft lets JPEGs and
+    HEIFs decode near the size we need instead of at full resolution."""
+    with Image.open(path) as im:
+        try:
+            im.draft(None, (max_side, max_side))
+        except Exception:
+            pass
+        im.load()
+        im = ImageOps.exif_transpose(im)
+        if im.mode in ('RGBA', 'LA', 'P', 'PA'):
+            base = Image.new('RGBA', im.size, (0, 0, 0, 255))
+            base.paste(im.convert('RGBA'), (0, 0))
+            im = base
+        elif im.mode != 'RGB':
+            im = im.convert('RGB')
+        return im.convert('RGBA')
+
+
+def wrap_path(path, keep=48):
+    """Break a path at separators so the longest piece is as short as possible -
+    same min-max split as WrapPath() in the Windows apps."""
+    segs = path.replace('\\', '/').split('/')
+    n = len(segs)
+    if not n:
+        return [path]
+    dp = [0] * (n + 1)
+    nxt = [0] * (n + 1)
+    for i in range(n - 1, -1, -1):
+        dp[i], nxt[i] = 10 ** 9, i
+        length = 0
+        for j in range(i, n):
+            length = len(segs[j]) if j == i else length + 1 + len(segs[j])
+            line = max(length, dp[j + 1])
+            if line < dp[i]:
+                dp[i], nxt[i] = line, j
+    lines, start = [], 0
+    while start < n:
+        j = nxt[start]
+        lines.append('/'.join(segs[start:j + 1]))
+        start = j + 1
+    if len(lines) > keep:                   # absurdly deep trees: keep the tail
+        lines = ['...'] + lines[-keep:]
+    return lines
+
+
+# -------------------------------------------------------------------- drawing
+
+FONT_CANDIDATES = ('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+                   '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+                   '/usr/share/fonts/liberation/LiberationSans-Regular.ttf',
+                   '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf')
+
+
+def pick_font(path, size):
+    for p in ((path,) if path else ()) + FONT_CANDIDATES:
+        try:
+            return ImageFont.truetype(p, size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def compose(canvas, lines, font, pad, offsets, shadow_rgb):
+    """Draw every line several times in dark, then once in white: a drop shadow
+    that survives bright skies as well as dark foregrounds."""
+    layer = Image.new('RGBA', canvas.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    y = pad
+    step = font.size + 4
+    for line in lines:
+        for ox, oy in offsets:
+            d.text((pad + ox, y + oy), line, font=font, fill=shadow_rgb)
+        d.text((pad, y), line, font=font, fill=(255, 255, 255, 255))
+        y += step
+    return Image.alpha_composite(canvas, layer)
+
+
+def render_frame(photo, path, index, total, info, paused, font, target):
+    """Letterbox the photo on black inside `target`, then overlay the text."""
+    canvas = Image.new('RGBA', target, (0, 0, 0, 255))
+    if photo is not None:
+        tw, th = target
+        sc = min(tw / photo.width, th / photo.height)
+        nw, nh = max(1, int(photo.width * sc)), max(1, int(photo.height * sc))
+        fitted = photo.resize((nw, nh), Image.BILINEAR)
+        canvas.paste(fitted, ((tw - nw) // 2, (th - nh) // 2))
+    lines = [f'{index + 1}/{total}']
+    lines += wrap_path(path)
+    lines += info
+    status = '[PAUSED]   E = open folder' if paused else ''
+    if status:
+        lines.append(status)
+    pad = max(10, font.size // 3)
+    offsets = ((2, 2), (-2, 2), (2, -2), (-2, -2), (0, 3))
+    return compose(canvas, lines, font, pad, offsets, (0, 0, 0, 215))
+
+
+# ----------------------------------------------------------------------- main
+
+def open_folder(path, use_clipboard):
+    """The E key: show the photo's folder. xdg-open when a desktop actually
+    exists, otherwise put the path on the clipboard so it can be pasted."""
+    folder = os.path.dirname(path) or '.'
+    has_display = os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')
+    opener = shutil.which('xdg-open') if has_display else None
+    if not has_display:
+        use_clipboard(path)
+        print('  no display session: path copied to clipboard instead of opened')
+        return 'copied path (no desktop session)'
+    if opener:
+        try:
+            subprocess.Popen([opener, folder], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+            return f'opened {folder}'
+        except OSError as exc:
+            print(f'  xdg-open failed: {exc}', file=sys.stderr)
+    use_clipboard(path)
+    print(f'  no file manager; path copied to clipboard: {path}')
+    return 'copied path (no file manager)'
+
+
+def check_report(a, images, root):
+    """--check: what this machine has, and what to fix. Run it on a new box
+    before blaming the viewer for a black screen."""
+    print(f'python      {platform.python_version()}  ({sys.executable})')
+    print(f'platform    {platform.system()} {platform.release()} {platform.machine()}')
+    print(f'Pillow      {PIL.__version__}'
+          + ('  (fine)' if tuple(map(int, PIL.__version__.split(".")[:2])) >= (9, 1)
+             else '  (old; 9.1+ wanted for EXIF sub-IFDs)'))
+    print(f'HEIC/HEIF   ' + (f'yes, pillow-heif {getattr(pillow_heif, "__version__", "?")}'
+                             if HAVE_HEIF else
+                             'NO - pip install pillow-heif (or PYTHONPATH to a lib dir)'))
+    print(f'folder      {root}  ->  {len(images)} images')
+    print(f'session     DISPLAY={os.environ.get("DISPLAY") or "-"}'
+          f'  WAYLAND_DISPLAY={os.environ.get("WAYLAND_DISPLAY") or "-"}'
+          f'  SDL_VIDEODRIVER={os.environ.get("SDL_VIDEODRIVER") or "auto"}')
+    print(f'E key       {shutil.which("xdg-open") or "no xdg-open: the path is copied instead"}')
+    f = pick_font(a.font, 24)
+    print(f'font        {getattr(f, "path", "builtin bitmap (poor: install ttf-dejavu/liberation)")} @24')
+    try:
+        sdl = SDL2()
+    except (SystemExit, Exception) as exc:      # SystemExit is not an Exception
+        print(f'SDL2        cannot start: {exc}')
+        print('            on a Wayland/X desktop this should not happen; over ssh use')
+        print('            SDL_VIDEODRIVER=dummy photoshow.py FOLDER --shot out.png')
+        return 1
+    print(f'SDL2        {".".join(str(x) for x in sdl.version())}   '
+          f'video driver in use: {sdl.current_driver()}')
+    print(f'drivers     {", ".join(sdl.video_drivers())}')
+    want = rgba_format()
+    expect = 'ABGR8888' if sys.byteorder == 'little' else 'RGBA8888'
+    fmtname = sdl.format_name(want)
+    print(f'pixfmt      0x{want:08X} -> {fmtname}  (bytes R,G,B,A on {sys.byteorder}-endian)'
+          + ('' if fmtname == f'SDL_PIXELFORMAT_{expect}'
+             else f'   <-- want SDL_PIXELFORMAT_{expect} here'))
+    if sdl.current_driver() == 'x11' and os.environ.get('XDG_SESSION_TYPE') == 'wayland':
+        print('            note: running through XWayland; try SDL_VIDEODRIVER=wayland')
+    shown = 0
+    for nm, x, y, w, h in sdl.displays():
+        shown += 1
+        print(f'display     {nm}  {w}x{h} at {x},{y}'
+              + ('   <- no geometry reported; use --geometry' if w <= 0 or h <= 0 else ''))
+    if not shown:
+        print('display     none - nothing is connected, or the session has no output')
+    sdl.close()
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='Fullscreen photo viewer (port of slideshow.exe / random.exe).')
+    ap.add_argument('folder', help='photo directory (recursive)')
+    ap.add_argument('seconds', nargs='?', default='5', help='interval in seconds (default 5)')
+    ap.add_argument('--random', action='store_true', help='shuffle instead of walking in order')
+    ap.add_argument('--geometry', help='WxH for --shot or for a windowed run (default: display)')
+    ap.add_argument('--shot', metavar='FILE', help='render one frame to FILE and exit')
+    ap.add_argument('--index', type=int, default=0, help='start at this position (with --shot)')
+    ap.add_argument('--font', help='TrueType font file')
+    ap.add_argument('--list', action='store_true', help='print what would be shown, then exit')
+    ap.add_argument('--verbose', action='store_true',
+                    help='print each photo as it is shown (handy over ssh, no screen needed)')
+    ap.add_argument('--check', action='store_true',
+                    help='report what this machine has (Pillow, HEIC, SDL2, displays), then exit')
+    ap.add_argument('--start', metavar='SUBSTR', help='start at the first path containing SUBSTR')
+    a = ap.parse_args(argv)
+
+    root = a.folder.rstrip('/\\')
+    if not os.path.isdir(root):
+        print(f'Directory not found: {root}', file=sys.stderr)
+        return 1
+    images = collect(root)
+    if not images:
+        print(f'No images found in: {root}'
+              + ('' if HAVE_HEIF else '  (HEIC not readable: install pillow-heif)'),
+              file=sys.stderr)
+        return 1
+    images.sort(key=str.lower)
+    if a.random:
+        random.shuffle(images)
+    try:
+        interval = max(0.2, float(a.seconds))
+    except ValueError:
+        interval = 5.0
+
+    if a.list:
+        for i, p in enumerate(images):
+            print(f'{i + 1:>4}/{len(images)}  {p}')
+        print(f'{len(images)} images, interval {interval:g}s, '
+              f"{'shuffled' if a.random else 'in order'}")
+        return 0
+
+    if a.check:
+        return check_report(a, images, root)
+
+    start = 0
+    if a.start:
+        for i, p in enumerate(images):
+            if a.start.lower() in p.lower():
+                start = i
+                break
+    pos = (a.index if a.index else start) % len(images)
+
+    if a.shot:
+        w, h = 1280, 720
+        if a.geometry and 'x' in a.geometry.lower():
+            ww, hh = a.geometry.lower().split('x', 1)
+            w, h = int(ww), int(hh)
+        target = (w, h)
+        photo, info = load_and_info(images[pos], max(w, h) * 2)
+        font = pick_font(a.font, max(18, h // 40))
+        frame = render_frame(photo, images[pos], pos, len(images), info, True,
+                             font, target)
+        frame.convert('RGB').save(a.shot)
+        print(f'wrote {a.shot} ({w}x{h}) showing {images[pos]}')
+        return 0
+
+    sdl = SDL2()
+    screens = sdl.displays()
+    if not screens:
+        print('SDL reports no displays', file=sys.stderr)
+        return 1
+    windowed = bool(a.geometry and 'x' in a.geometry.lower())
+    if windowed:
+        ww, hh = a.geometry.lower().split('x', 1)
+        win_w, win_h = int(ww), int(hh)
+    else:
+        win_w = win_h = 0
+    title = 'Photo Slideshow (random)' if a.random else 'Photo Slideshow'
+    screen_idx = 0
+    name, sx, sy, sw, sh, font = '', 0, 0, 0, 0, None
+
+    def open_on(idx):
+        """(Re)open the window on display `idx`; fullscreen unless --geometry."""
+        nonlocal screen_idx, name, sx, sy, sw, sh, font
+        sdl.close_window()
+        screen_idx = idx % len(screens)
+        name, sx, sy, sw, sh = screens[screen_idx]
+        if not windowed and (sw <= 0 or sh <= 0):
+            # Wayland only tells us a monitor's geometry if the compositor
+            # speaks xdg-output; fall back to the mode, then insist.
+            sw, sh = sdl.display_mode(screen_idx)
+            if sw <= 0 or sh <= 0:
+                sys.exit(f'display "{name}" reports no usable size '
+                         f'- run with --geometry WIDTHxHEIGHT')
+            print(f'  display bounds were empty, using mode {sw}x{sh}')
+        if windowed:
+            sw, sh = win_w, win_h
+        font = pick_font(a.font, max(18, sh // 40))
+        sdl.open(title, sw, sh, sx, sy, desktop=not windowed)
+        print(f'  display: {name} {sw}x{sh} at {sx},{sy}'
+              + ('  (windowed)' if windowed else ''))
+
+    open_on(0)
+    if a.verbose:
+        rname, rfmts = sdl.renderer_info()
+        print('  renderer: %s   formats it accepts: %s'
+              % (rname, ', '.join(sdl.format_name(f) for f in rfmts) or 'unknown'),
+              flush=True)
+
+    is_playing = True
+    last = time.monotonic()
+    photo = None
+    info = []
+    running = True
+
+    def load_at(i):
+        nonlocal photo, info
+        try:
+            photo = load_oriented(images[i], max(sw, sh) * 2)
+            info = build_info(images[i], photo.size)
+        except Exception as exc:
+            print(f'  cannot load {images[i]}: {type(exc).__name__}: {exc}',
+                  file=sys.stderr)
+            photo, info = None, [f'Cannot load: {os.path.basename(images[i])}']
+
+    def draw():
+        frame = render_frame(photo, images[pos], pos, len(images), info,
+                             not is_playing, font, (sw, sh))
+        sdl.show(frame)
+        sdl.title(f'{title} - {name} - {os.path.basename(images[pos])} '
+                  f'({pos + 1}/{len(images)})')
+        if a.verbose:
+            print(f'{pos + 1}/{len(images)}  {images[pos]}', flush=True)
+
+    load_at(pos)
+    draw()
+
+    while running:
+        for kind, *rest in sdl.pump():
+            if kind == 'quit':
+                running = False
+            elif kind == 'key':
+                key = rest[0]
+                if key == SDLK_ESCAPE:
+                    running = False
+                elif key in (SDLK_SPACE, SDLK_RETURN):
+                    is_playing = not is_playing
+                    if is_playing:
+                        pos = (pos + 1) % len(images)
+                        load_at(pos)
+                        draw()
+                    else:
+                        draw()
+                    last = time.monotonic()
+                elif key == SDLK_RIGHT:
+                    is_playing = False
+                    pos = (pos + 1) % len(images)
+                    load_at(pos)
+                    draw()
+                    last = time.monotonic()
+                elif key == SDLK_LEFT:
+                    is_playing = False
+                    pos = (pos - 1) % len(images)
+                    load_at(pos)
+                    draw()
+                    last = time.monotonic()
+                elif key in (115,):                     # 's' - next display
+                    if len(screens) > 1:
+                        open_on(screen_idx + 1)
+                        load_at(pos)                    # decoded for the new size
+                    else:
+                        print(f'  one display only: {name}')
+                    draw()
+                elif key in (101,):                     # 'e' - open the folder
+                    is_playing = False
+                    open_folder(images[pos], sdl.clipboard)
+                    draw()
+            elif kind == 'mouse':
+                btn = rest[0]
+                if btn not in (1, 3):                   # middle / extra buttons: ignore
+                    continue
+                is_playing = False
+                sdl.clipboard(images[pos])
+                pos = (pos + (1 if btn == 1 else -1)) % len(images)
+                load_at(pos)
+                draw()
+                last = time.monotonic()
+            elif kind == 'window':
+                ev, d1, d2 = rest
+                # A compositor resize or mode change (common on Wayland): follow it
+                # instead of keeping a stale letterbox size.
+                if (ev in (SDL_WINDOWEVENT_RESIZED, SDL_WINDOWEVENT_SIZE_CHANGED)
+                        and d1 > 64 and d2 > 64 and (d1, d2) != (sw, sh)):
+                    sw, sh = d1, d2
+                    font = pick_font(a.font, max(18, sh // 40))
+                    load_at(pos)
+                    draw()
+
+        if is_playing and time.monotonic() - last >= interval:
+            last = time.monotonic()
+            pos = (pos + 1) % len(images)
+            load_at(pos)
+            draw()
+        time.sleep(0.01)                                 # like the WinForms timer tick
+
+    sdl.close()
+    return 0
+
+
+def load_and_info(path, max_side):
+    photo = load_oriented(path, max_side)
+    return photo, build_info(path, photo.size)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
