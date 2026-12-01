@@ -144,6 +144,14 @@ everything except what the compositor does to the window.
   `0x16762004`; it should read `SDL_PIXELFORMAT_ABGR8888` on a little-endian
   machine.
 - **`Palettized textures are not supported`** — same cause, wrong constant.
+- **the show sits under the desktop panel, or does not cover the screen** — the
+  fullscreen request was not honoured. `--verbose` prints a `window:` line with
+  SDL's own flag names; it should read `fullscreen, fullscreen-desktop, shown`,
+  and a run that did not get those says so on stderr. Before `e8d6c53` we passed
+  `0x1000` where SDL wants `0x1001`, so the show was really an ordinary window.
+  If a current build still does it, try the X11 path —
+  `SDL_VIDEODRIVER=x11 bash ./run_slideshow.sh …` — which is how `feh` reaches
+  the screen on a Wayland desktop.
 - **display reports no usable size** — the compositor is not telling SDL the
   monitor geometry; pass `--geometry 1920x1080`.
 - **HEIC files are skipped** — `pip install pillow-heif`, or point
@@ -159,3 +167,10 @@ decoding, EXIF, overlay, playlist, timer and pixel-format paths are all
 confirmed headlessly — including a byte-exact check that colours survive
 `SDL_UpdateTexture` — while keyboard, mouse and compositor behaviour can only
 be confirmed on the Wayland desktop it is meant for.
+
+The window flags were checked the same headless way, by asking libSDL2 2.0.20
+what it recorded for a window created with each value (`SDL_GetWindowFlags`):
+`0x1000` records neither fullscreen bit and leaves the window at the size
+requested, `0x1001` records `fullscreen` plus `fullscreen-desktop` and takes the
+display's size. That is how the "under the desktop" look got traced to a wrong
+constant rather than to the compositor.
