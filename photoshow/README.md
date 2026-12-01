@@ -59,7 +59,7 @@ Then run it:
 | Left / Right | previous / next, and pauses |
 | S | next display |
 | E | open the photo's folder — `xdg-open`, or copy the path if there is no desktop |
-| F | switch between fill (the default: cover the screen, cropped centred) and letterbox |
+| F | switch between fit (the default: whole photo visible, black bars) and fill (cover, cropped centred) |
 | Esc | quit |
 | mouse left / right | next / previous; the path also goes to the clipboard |
 
@@ -89,8 +89,8 @@ data/www/www_sothh/galleries/26_ramblers/261102-Foothills_Trails-2/IMG_2642.jpg
 | `--verbose` | print each photo as it is shown (useful over ssh) |
 | `--shot FILE` | render one frame to FILE and exit (see below) |
 | `--index N` | which photo `--shot` should draw |
-| `--fill` | cover the screen, cropping the overflow centred — this is the default (F toggles it live) |
-| `--fit`, `--no-fill` | letterbox instead: whole photo visible, black bars for the rest |
+| `--fit`, `--no-fill` | keep the whole photo visible, black bars where it does not match the screen — this is the default (F toggles it live) |
+| `--fill` | cover the screen, cropping the overflow centred, like `feh --bg-fill` |
 | `--font FILE` | TrueType file; defaults to DejaVu, then Liberation |
 | `--text-size PX` | overlay font size; default is screen height / 80 (27 px on 4K) |
 
@@ -121,19 +121,30 @@ follows the screen height (default: height / 80) so the overlay stays a caption
 rather than competing with the photo; `--text-size` overrides it if a particular
 panel reads too small or too large.
 
-### Fill (the default) vs fit
+### Fit (the default) vs fill
 
-Fill keeps the centred part of the photo that already matches the screen aspect
-and scales that to cover everything, so no screen area goes to waste. Fit keeps
-the whole photo visible and paints the rest black — on a 16:9 panel a portrait
-6336x9504 file then draws only 1440x2160, with 1200 px of black each side. Fill
-crops in exchange: that same file keeps a 6336x3564 band, roughly 37% of its
-height, which is right for a trail or a landscape and wrong for a group shot.
-Both crop and scale are dead centre, the same choice `feh --bg-fill` makes.
-`--verbose` prints which one ran and what was cropped away:
+Fit keeps the whole photo visible and paints the leftover screen black: on a 16:9
+panel a 4:3 landscape draws 2880x2160 with 480 px of black each side, a portrait
+3:4 draws 1620x2160 with 1110 px each side. The screen is never fully used, but
+nothing is cut off, which is why this is the default.
+
+Fill (`--fill`, or F while running) scales until the photo covers everything and
+throws away what hangs over, dead centre, the way `feh --bg-fill` does. That
+suits wide scenery and is wrong for anything 4:3, because the crop is
+proportional to how badly the shapes differ:
+
+| photo | fit draws | what fill discards |
+| --- | --- | --- |
+| 16:9 | already fills the screen | nothing |
+| 3:2 landscape | 3240x2160, thin bars | 7.8% off the top and the bottom |
+| 4:3 landscape | 2880x2160, side bars | 25% off the top and the bottom |
+| 3:4 portrait | 1620x2160, side bars | 58% of the height |
+
+`--verbose` says which one ran, and under fill what was cropped away:
 
 ```
-1/368  decoded 6336x9504  drawn 3840x2160 from centre-crop 6336x3564 on 3840x2160
+1/368  decoded 3000x4000  drawn 1620x2160 on 3840x2160
+1/368  decoded 3000x4000  drawn 3840x2160 from centre-crop 3000x1687 on 3840x2160
 ```
 
 ## Wayland

@@ -815,12 +815,13 @@ def main(argv=None):
     ap.add_argument('--geometry', help='WxH for --shot or for a windowed run (default: display)')
     ap.add_argument('--shot', metavar='FILE', help='render one frame to FILE and exit')
     ap.add_argument('--index', type=int, default=0, help='start at this position (with --shot)')
-    ap.add_argument('--fill', action='store_true', default=True,
-                    help='cover the whole screen and crop the overflow centred, '
-                         'like feh --bg-fill (this is the default)')
+    ap.add_argument('--fill', dest='fill', action='store_true', default=False,
+                    help='cover the whole screen, cropping the overflow centred, '
+                         'like feh --bg-fill; costs 25%% of the height on a 4:3 '
+                         'photo and 58%% on a portrait one')
     ap.add_argument('--fit', '--no-fill', dest='fill', action='store_false',
-                    help='letterbox instead: keep the whole photo visible, with '
-                         'black bars where it does not match the screen aspect')
+                    help='keep the whole photo visible with black bars where it '
+                         'does not match the screen aspect (the default)')
     ap.add_argument('--font', help='TrueType font file')
     ap.add_argument('--text-size', type=int, metavar='PX',
                     help='overlay font size in pixels (default: screen height / 80, '
