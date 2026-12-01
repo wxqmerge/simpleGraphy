@@ -67,7 +67,13 @@ except Exception:
 SDL_INIT_VIDEO = 0x00000020
 SDL_WINDOW_SHOWN = 0x00000004
 SDL_WINDOW_FULLSCREEN = 0x00000001
-SDL_WINDOW_FULLSCREEN_DESKTOP = 0x00001000
+# SDL's own definition is (SDL_WINDOW_FULLSCREEN | 0x00001000): the LOW bit is
+# what makes a window fullscreen at all, 0x1000 only says "use the desktop mode".
+# Passing 0x1000 by itself is silently accepted and records no fullscreen bit -
+# verified against libSDL2 2.0.20 with SDL_GetWindowFlags - so you get an
+# ordinary 3840x2160 toplevel that the compositor tucks under its panel. That is
+# what "the slideshow is stuck under the desktop" looks like.
+SDL_WINDOW_FULLSCREEN_DESKTOP = SDL_WINDOW_FULLSCREEN | 0x00001000
 SDL_WINDOW_ALLOW_HIGHDPI = 0x00002000
 SDL_RENDERER_ACCELERATED = 0x00000002
 SDL_RENDERER_PRESENTVSYNC = 0x00000004
@@ -186,6 +192,10 @@ class SDL2:
         self._outsz = decl('SDL_GetRendererOutputSize',
                            [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p],
                            ctypes.c_int, required=False)
+        self._wflags = decl('SDL_GetWindowFlags', [ctypes.c_void_p],
+                            ctypes.c_uint32, required=False)
+        self._wsz = decl('SDL_GetWindowSize', [ctypes.c_void_p, ctypes.c_void_p,
+                                               ctypes.c_void_p], required=False)
         if lib.SDL_Init(SDL_INIT_VIDEO) != 0:
             sys.exit(f"SDL_Init failed: {self._err()}  (no display? try "
                      f"SDL_VIDEODRIVER=dummy --shot, or startx)")
@@ -216,6 +226,34 @@ class SDL2:
         if self._mode(index, mode) != 0:
             return 0, 0
         return struct.unpack_from('<ii', mode.raw, 4)
+
+    WINDOW_FLAG_NAMES = (
+        (SDL_WINDOW_FULLSCREEN, 'fullscreen'),
+        (0x00001000, 'fullscreen-desktop'),
+        (SDL_WINDOW_SHOWN, 'shown'),
+        (0x00000008, 'hidden'),
+        (0x00000010, 'borderless'),
+        (0x00000020, 'resizable'),
+        (0x00000040, 'minimized'),
+        (0x00000080, 'maximized'),
+        (0x00000100, 'mouse-grabbed'),
+        (0x00000200, 'input-focus'),
+        (0x00000400, 'mouse-focus'),
+        (0x00100000, 'keyboard-grabbed'),
+    )
+
+    def window_state(self):
+        """(w, h, [flag names]) as SDL records them, or (0, 0, None) if this
+        libSDL2 lacks the call. What SDL records is what the compositor actually
+        gave us, which is not necessarily what we asked for: a window can come
+        back with no fullscreen bit and still be the size we wanted."""
+        if not (self._wflags and getattr(self, 'win', None)):
+            return 0, 0, None
+        w, h = ctypes.c_int(0), ctypes.c_int(0)
+        if self._wsz:
+            self._wsz(self.win, ctypes.byref(w), ctypes.byref(h))
+        f = self._wflags(self.win)
+        return w.value, h.value, [n for bit, n in self.WINDOW_FLAG_NAMES if f & bit]
 
     def output_size(self):
         """Pixel size of the drawing surface. Under a scaled Wayland session (or
@@ -287,9 +325,13 @@ class SDL2:
         return self.renderer_info()[0]
 
     def open(self, title, w, h, x=0, y=0, desktop=False):
-        flags = (SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI
-                 | (SDL_WINDOW_FULLSCREEN_DESKTOP if desktop
-                    else SDL_WINDOW_FULLSCREEN))
+        """Fullscreen-desktop window, or a plain window of that size when
+        --geometry asked for one. SDL_WINDOW_FULLSCREEN on its own would ask the
+        server to switch the display mode, which a Wayland compositor cannot be
+        told to do, so nothing here ever requests mode-setting fullscreen."""
+        flags = SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI
+        if desktop:
+            flags |= SDL_WINDOW_FULLSCREEN_DESKTOP
         self.win = self.lib.SDL_CreateWindow(title.encode(), x, y, w, h, flags)
         if not self.win:
             sys.exit(f"SDL_CreateWindow failed: {self._err()}")
@@ -834,7 +876,16 @@ def main(argv=None):
                   + ('  (windowed)' if windowed else ''))
 
     open_on(0)
+    lw, lh, wflags = sdl.window_state()
+    if wflags is not None and not windowed and \
+            not any('fullscreen' in f for f in wflags):
+        print('note: not fullscreen - the compositor made this an ordinary window '
+              f'({", ".join(wflags) or "no flags"}), so its panel may sit on top '
+              f'of the photo', file=sys.stderr)
     if a.verbose:
+        if wflags is not None:
+            print(f'  window:   {lw}x{lh} ' + (', '.join(wflags) or 'no flags'),
+                  flush=True)
         rname, rfmts = sdl.renderer_info()
         print('  renderer: %s   formats it accepts: %s'
               % (rname, ', '.join(sdl.format_name(f) for f in rfmts) or 'unknown'),
