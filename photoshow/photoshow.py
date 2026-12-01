@@ -713,9 +713,12 @@ def main(argv=None):
     ap.add_argument('--geometry', help='WxH for --shot or for a windowed run (default: display)')
     ap.add_argument('--shot', metavar='FILE', help='render one frame to FILE and exit')
     ap.add_argument('--index', type=int, default=0, help='start at this position (with --shot)')
-    ap.add_argument('--fill', action='store_true',
-                    help='cover the whole screen and crop the overflow (like feh --bg-fill) '
-                         'instead of letterboxing; toggle with F while running')
+    ap.add_argument('--fill', action='store_true', default=True,
+                    help='cover the whole screen and crop the overflow centred, '
+                         'like feh --bg-fill (this is the default)')
+    ap.add_argument('--fit', '--no-fill', dest='fill', action='store_false',
+                    help='letterbox instead: keep the whole photo visible, with '
+                         'black bars where it does not match the screen aspect')
     ap.add_argument('--font', help='TrueType font file')
     ap.add_argument('--list', action='store_true', help='print what would be shown, then exit')
     ap.add_argument('--verbose', action='store_true',
@@ -922,7 +925,7 @@ def main(argv=None):
                     draw()
                 elif key in (102,):                     # 'f' - fill vs letterbox
                     fill_mode = not fill_mode
-                    print('  fill %s' % ('on - scaled to cover, overflow cropped'
+                    print('  fill %s' % ('on - centre-cropped to cover the screen'
                                          if fill_mode else
                                          'off - whole photo visible, letterboxed'),
                           flush=True)

@@ -59,7 +59,7 @@ Then run it:
 | Left / Right | previous / next, and pauses |
 | S | next display |
 | E | open the photo's folder — `xdg-open`, or copy the path if there is no desktop |
-| F | switch between letterbox and fill (scaled to cover, overflow cropped) |
+| F | switch between fill (the default: cover the screen, cropped centred) and letterbox |
 | Esc | quit |
 | mouse left / right | next / previous; the path also goes to the clipboard |
 
@@ -89,22 +89,23 @@ data/www/www_sothh/galleries/26_ramblers/261102-Foothills_Trails-2/IMG_2642.jpg
 | `--verbose` | print each photo as it is shown (useful over ssh) |
 | `--shot FILE` | render one frame to FILE and exit (see below) |
 | `--index N` | which photo `--shot` should draw |
-| `--fill` | cover the screen and crop the overflow, like `feh --bg-fill` (F toggles it live) |
+| `--fill` | cover the screen, cropping the overflow centred — this is the default (F toggles it live) |
+| `--fit`, `--no-fill` | letterbox instead: whole photo visible, black bars for the rest |
 | `--font FILE` | TrueType file; defaults to DejaVu, then Liberation |
 
-### Letterbox vs fill
+### Fill (the default) vs fit
 
-By default the whole photo is visible and the leftover screen is black, so on a
-16:9 panel a landscape 20 MP photo draws at 3240x2160 and a portrait one only
-1440x2160. `--fill` keeps the centred part of the photo that matches the screen
-aspect and scales that to cover everything: the same portrait photo fills all
-3840x2160, but only the middle 37% of it vertically survives. Which is right
-depends on the photo — `--fill` suits wide scenes and photos with a centred
-subject, and is a bad idea for group shots. `--verbose` prints which one ran and
-what was cropped away:
+Fill keeps the centred part of the photo that already matches the screen aspect
+and scales that to cover everything, so no screen area goes to waste. Fit keeps
+the whole photo visible and paints the rest black — on a 16:9 panel a portrait
+6336x9504 file then draws only 1440x2160, with 1200 px of black each side. Fill
+crops in exchange: that same file keeps a 6336x3564 band, roughly 37% of its
+height, which is right for a trail or a landscape and wrong for a group shot.
+Both crop and scale are dead centre, the same choice `feh --bg-fill` makes.
+`--verbose` prints which one ran and what was cropped away:
 
 ```
-1/357  decoded 3648x5472  drawn 3840x2160 from centre-crop 3648x2052 on 3840x2160
+1/368  decoded 6336x9504  drawn 3840x2160 from centre-crop 6336x3564 on 3840x2160
 ```
 
 ## Wayland
