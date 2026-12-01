@@ -59,6 +59,7 @@ Then run it:
 | Left / Right | previous / next, and pauses |
 | S | next display |
 | E | open the photo's folder — `xdg-open`, or copy the path if there is no desktop |
+| F | switch between letterbox and fill (scaled to cover, overflow cropped) |
 | Esc | quit |
 | mouse left / right | next / previous; the path also goes to the clipboard |
 
@@ -88,7 +89,23 @@ data/www/www_sothh/galleries/26_ramblers/261102-Foothills_Trails-2/IMG_2642.jpg
 | `--verbose` | print each photo as it is shown (useful over ssh) |
 | `--shot FILE` | render one frame to FILE and exit (see below) |
 | `--index N` | which photo `--shot` should draw |
+| `--fill` | cover the screen and crop the overflow, like `feh --bg-fill` (F toggles it live) |
 | `--font FILE` | TrueType file; defaults to DejaVu, then Liberation |
+
+### Letterbox vs fill
+
+By default the whole photo is visible and the leftover screen is black, so on a
+16:9 panel a landscape 20 MP photo draws at 3240x2160 and a portrait one only
+1440x2160. `--fill` keeps the centred part of the photo that matches the screen
+aspect and scales that to cover everything: the same portrait photo fills all
+3840x2160, but only the middle 37% of it vertically survives. Which is right
+depends on the photo — `--fill` suits wide scenes and photos with a centred
+subject, and is a bad idea for group shots. `--verbose` prints which one ran and
+what was cropped away:
+
+```
+1/357  decoded 3648x5472  drawn 3840x2160 from centre-crop 3648x2052 on 3840x2160
+```
 
 ## Wayland
 

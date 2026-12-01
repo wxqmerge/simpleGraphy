@@ -586,16 +586,41 @@ def fit_size(photo_size, target):
     return max(1, int(photo_size[0] * sc)), max(1, int(photo_size[1] * sc))
 
 
-def render_frame(photo, path, index, total, info, paused, font, target):
-    """Letterbox the photo on black inside `target`, then overlay the text."""
+def cover_crop_size(photo_size, target):
+    """The centred region of the photo that --fill keeps: the photo cropped to the
+    aspect of target, so everything outside it is discarded rather than shown."""
+    pw, ph = photo_size
+    if pw * target[1] > ph * target[0]:              # too wide: trim the sides
+        return max(1, ph * target[0] // target[1]), ph
+    if pw * target[1] < ph * target[0]:              # too tall: trim, top and bottom
+        return pw, max(1, pw * target[1] // target[0])
+    return pw, ph
+
+
+def resample_for(src, dst):
+    """Lanczos when shrinking (keeps detail, no shimmer); bilinear is plenty when
+    we are only enlarging."""
+    return Image.LANCZOS if dst[0] < src[0] and dst[1] < src[1] else Image.BILINEAR
+
+
+def render_frame(photo, path, index, total, info, paused, font, target, fill=False):
+    """Place the photo inside `target` - letterboxed, or with `fill` cropped
+    centred to the screen aspect - on black, then overlay the text."""
     canvas = Image.new('RGBA', target, (0, 0, 0, 255))
     if photo is not None:
-        nw, nh = fit_size(photo.size, target)
-        down = nw < photo.width and nh < photo.height
-        # Lanczos when shrinking (keeps detail, no shimmer); bilinear is plenty
-        # when we are only enlarging.
-        fitted = photo.resize((nw, nh), Image.LANCZOS if down else Image.BILINEAR)
-        canvas.paste(fitted, ((target[0] - nw) // 2, (target[1] - nh) // 2))
+        if fill:
+            # Crop first, then scale once. Scaling the whole photo and cropping
+            # the result looks identical but resizes a 22 MP frame for a portrait
+            # photo on a 4K panel, which on a Pi is a second of the interval.
+            pw, ph = photo.size
+            cw, ch = cover_crop_size(photo.size, target)
+            x0, y0 = (pw - cw) // 2, (ph - ch) // 2
+            src = photo.crop((x0, y0, x0 + cw, y0 + ch))
+            canvas.paste(src.resize(target, resample_for(src.size, target)), (0, 0))
+        else:
+            nw, nh = fit_size(photo.size, target)
+            canvas.paste(photo.resize((nw, nh), resample_for(photo.size, (nw, nh))),
+                         ((target[0] - nw) // 2, (target[1] - nh) // 2))
     lines = [f'{index + 1}/{total}']
     lines += wrap_path(path)
     lines += info
@@ -688,6 +713,9 @@ def main(argv=None):
     ap.add_argument('--geometry', help='WxH for --shot or for a windowed run (default: display)')
     ap.add_argument('--shot', metavar='FILE', help='render one frame to FILE and exit')
     ap.add_argument('--index', type=int, default=0, help='start at this position (with --shot)')
+    ap.add_argument('--fill', action='store_true',
+                    help='cover the whole screen and crop the overflow (like feh --bg-fill) '
+                         'instead of letterboxing; toggle with F while running')
     ap.add_argument('--font', help='TrueType font file')
     ap.add_argument('--list', action='store_true', help='print what would be shown, then exit')
     ap.add_argument('--verbose', action='store_true',
@@ -742,7 +770,7 @@ def main(argv=None):
         photo, info = load_and_info(images[pos], max(w, h))
         font = pick_font(a.font, max(18, h // 40))
         frame = render_frame(photo, images[pos], pos, len(images), info, True,
-                             font, target)
+                             font, target, a.fill)
         frame.convert('RGB').save(a.shot)
         print(f'wrote {a.shot} ({w}x{h}) showing {images[pos]}')
         return 0
@@ -810,6 +838,7 @@ def main(argv=None):
               flush=True)
 
     is_playing = True
+    fill_mode = a.fill
     last = time.monotonic()
     photo = None
     info = []
@@ -831,14 +860,20 @@ def main(argv=None):
 
     def draw():
         frame = render_frame(photo, images[pos], pos, len(images), info,
-                             not is_playing, font, (sw, sh))
+                             not is_playing, font, (sw, sh), fill_mode)
         sdl.show(frame)
         sdl.title(f'{title} - {name} - {os.path.basename(images[pos])} '
                   f'({pos + 1}/{len(images)})')
         if a.verbose:
-            src = f'{photo.size[0]}x{photo.size[1]}' if photo else 'no image'
-            drawn = (f'{fit_size(photo.size, (sw, sh))[0]}x'
-                     f'{fit_size(photo.size, (sw, sh))[1]}') if photo else '-'
+            if photo:
+                src = f'{photo.size[0]}x{photo.size[1]}'
+                if fill_mode:
+                    cw, ch = cover_crop_size(photo.size, (sw, sh))
+                    drawn = f'{sw}x{sh} from centre-crop {cw}x{ch}'
+                else:
+                    drawn = '%dx%d' % fit_size(photo.size, (sw, sh))
+            else:
+                src, drawn = 'no image', '-'
             print(f'{pos + 1}/{len(images)}  decoded {src}  drawn {drawn} '
                   f'on {sw}x{sh}  {images[pos]}', flush=True)
 
@@ -884,6 +919,13 @@ def main(argv=None):
                 elif key in (101,):                     # 'e' - open the folder
                     is_playing = False
                     open_folder(images[pos], sdl.clipboard)
+                    draw()
+                elif key in (102,):                     # 'f' - fill vs letterbox
+                    fill_mode = not fill_mode
+                    print('  fill %s' % ('on - scaled to cover, overflow cropped'
+                                         if fill_mode else
+                                         'off - whole photo visible, letterboxed'),
+                          flush=True)
                     draw()
             elif kind == 'mouse':
                 btn = rest[0]
