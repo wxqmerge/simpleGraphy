@@ -107,7 +107,16 @@ same height however deep the tree gets:
 /data/www/www_sothh/galleries
 ```
 
-Below the path comes the position in the playlist, then the EXIF line. The font
+Started as `photoshow .` from inside the album, the `./` is dropped from the
+levels and the last line shows the real directory you are standing in rather
+than a bare `.`.
+
+Below the path comes the position in the playlist, then the EXIF line. The camera
+is named once: legal tails in the maker string (`Corporation`, `Co., Ltd.`, `AG`,
+`GmbH`, `Kabushiki Kaisha`) are dropped, and if the maker's real word already
+appears in the model, only the model prints — `NIKON CORPORATION` + `NIKON D850`
+shows as `NIKON D850`, while `SONY` + `ILCE-7RM4` keeps both because the model
+does not name its maker. The font
 follows the screen height (default: height / 80) so the overlay stays a caption
 rather than competing with the photo; `--text-size` overrides it if a particular
 panel reads too small or too large.

@@ -468,6 +468,54 @@ def num(v):
     return f if f == f else None           # drop NaN
 
 
+# The legal tail of a maker string carries nothing, and the brand is usually
+# repeated in the model anyway: 'NIKON CORPORATION' + 'NIKON D850'. These words
+# are dropped before the make is compared with the model.
+MAKE_NOISE = {'corporation', 'corp', 'company', 'co', 'inc', 'limited', 'ltd',
+              'ag', 'gmbh', 'kg', 'kabushiki', 'gaisha', 'kisha', 'group',
+              'kk', 'sa', 'srl', 'spa', 'pty', 'ab', 'as', 'oy', 'nv', 'bv',
+              'technologies', 'technology', 'optical', 'imaging', 'systems',
+              'electronics', 'industries', 'camera'}
+
+
+def words(s):
+    """Lower-case alphanumeric words of a string, punctuation as separators."""
+    out, cur = [], ''
+    for ch in s.lower():
+        if ch.isalnum():
+            cur += ch
+        elif cur:
+            out.append(cur)
+            cur = ''
+    if cur:
+        out.append(cur)
+    return out
+
+
+def clean_make(make):
+    """The maker string without its legal tail: 'OLYMPUS CORPORATION' becomes
+    'OLYMPUS', 'Leica Camera AG' becomes 'Leica'."""
+    keep = [tok for tok in make.split()
+            if tok.strip('.,;()').lower() not in MAKE_NOISE]
+    return ' '.join(keep).strip() or make.strip()
+
+
+def camera_name(make, model):
+    """Say the brand once, without its legal tail. If every real word of the
+    maker string already appears in the model, print the model alone: 'NIKON
+    CORPORATION' + 'NIKON D850' becomes 'NIKON D850'. Where the model does not
+    name its maker, both stay, because 'SONY' + 'ILCE-7RM4' is not a repeat."""
+    make, model = (make or '').strip(), (model or '').strip()
+    if not make:
+        return model or None
+    if not model:
+        return clean_make(make)
+    real = [w for w in words(make) if w not in MAKE_NOISE]
+    if real and all(w in set(words(model)) for w in real):
+        return model
+    return f'{clean_make(make)} {model}'
+
+
 def build_info(path, size):
     """Overlay lines after the path: dimensions, size, camera, lens, f-stop,
     shutter, ISO, exposure bias. Anything missing is simply left out."""
@@ -494,7 +542,7 @@ def build_info(path, size):
                     ifd = {}
             make = (exif.get(271) or '').strip()
             model = (exif.get(272) or '').strip()
-            camera = ' '.join(x for x in (make, model) if x) or None
+            camera = camera_name(make, model)
             eq = ifd.get(41989) or exif.get(41989)
             if eq and num(eq):
                 focal = f'{int(num(eq))}mm (35mm equiv)'
@@ -565,18 +613,28 @@ def path_lines(path, root=None):
     level above it, and the start directory the user passed on the command line
     last. The distinguishing part of a photo's name is at the END of the path, so
     that is the line worth having at the top. Showing the start dir on its own
-    line also keeps the block the same height however deep the tree gets."""
-    rest = path
+    line also keeps the block the same height however deep the tree gets.
+
+    Slideshow runs are usually started from inside the album as `photoshow .`,
+    so '.' is stripped from the relative part and the start dir is shown as the
+    real directory it stands for: '.' on its own tells you nothing."""
+    rest = path.replace('\\', '/')
     if root:
-        r = root.rstrip('/\\')
-        if rest.startswith(r) and len(rest) > len(r):
-            rest = rest[len(r):]
-    parts = [p for p in rest.replace('\\', '/').split('/') if p]
+        r = root.replace('\\', '/').rstrip('/')
+        if r == '.':
+            if rest.startswith('./'):
+                rest = rest[2:]
+        elif r and rest.startswith(r + '/'):
+            rest = rest[len(r) + 1:]
+    parts = [p for p in rest.split('/') if p and p != '.']
     if not parts:
         return [path]
     lines = [parts[-1]] + [p + '/' for p in reversed(parts[:-1])]
     if root:
-        lines.append(root.rstrip('/\\') or '/')
+        shown = root.rstrip('/\\') or '/'
+        if not os.path.isabs(shown):
+            shown = os.path.abspath(shown)
+        lines.append(shown)
     return lines
 
 
@@ -685,7 +743,7 @@ def open_folder(path, use_clipboard):
     has_display = os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')
     opener = shutil.which('xdg-open') if has_display else None
     if not has_display:
-        use_clipboard(path)
+        use_clipboard(os.path.abspath(path))
         print('  no display session: path copied to clipboard instead of opened')
         return 'copied path (no desktop session)'
     if opener:
@@ -695,8 +753,8 @@ def open_folder(path, use_clipboard):
             return f'opened {folder}'
         except OSError as exc:
             print(f'  xdg-open failed: {exc}', file=sys.stderr)
-    use_clipboard(path)
-    print(f'  no file manager; path copied to clipboard: {path}')
+    use_clipboard(os.path.abspath(path))
+    print(f"  no file manager; path copied to clipboard: {os.path.abspath(path)}")
     return 'copied path (no file manager)'
 
 
@@ -991,7 +1049,7 @@ def main(argv=None):
                 if btn not in (1, 3):                   # middle / extra buttons: ignore
                     continue
                 is_playing = False
-                sdl.clipboard(images[pos])
+                sdl.clipboard(os.path.abspath(images[pos]))
                 pos = (pos + (1 if btn == 1 else -1)) % len(images)
                 load_at(pos)
                 draw()
