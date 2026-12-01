@@ -560,30 +560,23 @@ def load_oriented(path, want):
     raise ValueError(f'could not decode {path}')
 
 
-def wrap_path(path, keep=48):
-    """Break a path at separators so the longest piece is as short as possible -
-    same min-max split as WrapPath() in the Windows apps."""
-    segs = path.replace('\\', '/').split('/')
-    n = len(segs)
-    if not n:
+def path_lines(path, root=None):
+    """The path from the inside out: the file, then its directory, then each
+    level above it, and the start directory the user passed on the command line
+    last. The distinguishing part of a photo's name is at the END of the path, so
+    that is the line worth having at the top. Showing the start dir on its own
+    line also keeps the block the same height however deep the tree gets."""
+    rest = path
+    if root:
+        r = root.rstrip('/\\')
+        if rest.startswith(r) and len(rest) > len(r):
+            rest = rest[len(r):]
+    parts = [p for p in rest.replace('\\', '/').split('/') if p]
+    if not parts:
         return [path]
-    dp = [0] * (n + 1)
-    nxt = [0] * (n + 1)
-    for i in range(n - 1, -1, -1):
-        dp[i], nxt[i] = 10 ** 9, i
-        length = 0
-        for j in range(i, n):
-            length = len(segs[j]) if j == i else length + 1 + len(segs[j])
-            line = max(length, dp[j + 1])
-            if line < dp[i]:
-                dp[i], nxt[i] = line, j
-    lines, start = [], 0
-    while start < n:
-        j = nxt[start]
-        lines.append('/'.join(segs[start:j + 1]))
-        start = j + 1
-    if len(lines) > keep:                   # absurdly deep trees: keep the tail
-        lines = ['...'] + lines[-keep:]
+    lines = [parts[-1]] + [p + '/' for p in reversed(parts[:-1])]
+    if root:
+        lines.append(root.rstrip('/\\') or '/')
     return lines
 
 
@@ -602,6 +595,13 @@ def pick_font(path, size):
         except OSError:
             continue
     return ImageFont.load_default()
+
+
+def overlay_font_size(px, screen_h):
+    """Overlay font size in pixels: --text-size if given, else height/80. The
+    1/80 came down from 1/40 on the 4K desktop, where 54 px of path and EXIF
+    competed with the photo for the frame."""
+    return px if px else max(12, screen_h // 80)
 
 
 def compose(canvas, lines, font, pad, offsets, shadow_rgb):
@@ -645,7 +645,8 @@ def resample_for(src, dst):
     return Image.LANCZOS if dst[0] < src[0] and dst[1] < src[1] else Image.BILINEAR
 
 
-def render_frame(photo, path, index, total, info, paused, font, target, fill=False):
+def render_frame(photo, path, index, total, info, paused, font, target, fill=False,
+                 root=None):
     """Place the photo inside `target` - letterboxed, or with `fill` cropped
     centred to the screen aspect - on black, then overlay the text."""
     canvas = Image.new('RGBA', target, (0, 0, 0, 255))
@@ -663,14 +664,15 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
             nw, nh = fit_size(photo.size, target)
             canvas.paste(photo.resize((nw, nh), resample_for(photo.size, (nw, nh))),
                          ((target[0] - nw) // 2, (target[1] - nh) // 2))
-    lines = [f'{index + 1}/{total}']
-    lines += wrap_path(path)
-    lines += info
+    lines = path_lines(path, root) + [f'{index + 1}/{total}'] + info
     status = '[PAUSED]   E = open folder' if paused else ''
     if status:
         lines.append(status)
-    pad = max(10, font.size // 3)
-    offsets = ((2, 2), (-2, 2), (2, -2), (-2, -2), (0, 3))
+    pad = max(8, font.size // 3)
+    # The shadow is drawn by stamping the text a few pixels off-centre, so the
+    # offsets have to follow the font size or small text looks smudged.
+    k = max(1, font.size // 20)
+    offsets = ((k, k), (-k, k), (k, -k), (-k, -k), (0, k + 1))
     return compose(canvas, lines, font, pad, offsets, (0, 0, 0, 215))
 
 
@@ -762,6 +764,9 @@ def main(argv=None):
                     help='letterbox instead: keep the whole photo visible, with '
                          'black bars where it does not match the screen aspect')
     ap.add_argument('--font', help='TrueType font file')
+    ap.add_argument('--text-size', type=int, metavar='PX',
+                    help='overlay font size in pixels (default: screen height / 80, '
+                         'so 27 on a 4K panel)')
     ap.add_argument('--list', action='store_true', help='print what would be shown, then exit')
     ap.add_argument('--verbose', action='store_true',
                     help='print each photo as it is shown (handy over ssh, no screen needed)')
@@ -813,9 +818,9 @@ def main(argv=None):
             w, h = int(ww), int(hh)
         target = (w, h)
         photo, info = load_and_info(images[pos], max(w, h))
-        font = pick_font(a.font, max(18, h // 40))
+        font = pick_font(a.font, overlay_font_size(a.text_size, h))
         frame = render_frame(photo, images[pos], pos, len(images), info, True,
-                             font, target, a.fill)
+                             font, target, a.fill, root)
         frame.convert('RGB').save(a.shot)
         print(f'wrote {a.shot} ({w}x{h}) showing {images[pos]}')
         return 0
@@ -852,7 +857,7 @@ def main(argv=None):
         if windowed:
             sw, sh = win_w, win_h
         requested = (sw, sh)
-        font = pick_font(a.font, max(18, sh // 40))
+        font = pick_font(a.font, overlay_font_size(a.text_size, sh))
         sdl.open(title, sw, sh, sx, sy, desktop=not windowed)
         ow, oh = sdl.output_size()
         if ow and oh and (ow, oh) != requested and (
@@ -869,7 +874,7 @@ def main(argv=None):
             print(f'  display: {name} window {requested[0]}x{requested[1]}, '
                   f'drawing surface {ow}x{oh}: drawing at surface size{note}')
             sw, sh = ow, oh
-            font = pick_font(a.font, max(18, sh // 40))
+            font = pick_font(a.font, overlay_font_size(a.text_size, sh))
         else:
             got = (f', surface {ow}x{oh}' if ow and oh else ', surface unknown')
             print(f'  display: {name} {sw}x{sh} at {sx},{sy}{got}'
@@ -914,7 +919,7 @@ def main(argv=None):
 
     def draw():
         frame = render_frame(photo, images[pos], pos, len(images), info,
-                             not is_playing, font, (sw, sh), fill_mode)
+                             not is_playing, font, (sw, sh), fill_mode, root)
         sdl.show(frame)
         sdl.title(f'{title} - {name} - {os.path.basename(images[pos])} '
                   f'({pos + 1}/{len(images)})')
@@ -1000,7 +1005,7 @@ def main(argv=None):
                     nw, nh = (ow, oh) if (ow > 64 and oh > 64) else (d1, d2)
                     if nw > 64 and nh > 64 and (nw, nh) != (sw, sh):
                         sw, sh = nw, nh
-                        font = pick_font(a.font, max(18, sh // 40))
+                        font = pick_font(a.font, overlay_font_size(a.text_size, sh))
                         load_at(pos)          # decoded for the new surface
                         draw()
 

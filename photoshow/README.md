@@ -92,6 +92,25 @@ data/www/www_sothh/galleries/26_ramblers/261102-Foothills_Trails-2/IMG_2642.jpg
 | `--fill` | cover the screen, cropping the overflow centred — this is the default (F toggles it live) |
 | `--fit`, `--no-fill` | letterbox instead: whole photo visible, black bars for the rest |
 | `--font FILE` | TrueType file; defaults to DejaVu, then Liberation |
+| `--text-size PX` | overlay font size; default is screen height / 80 (27 px on 4K) |
+
+The overlay sits top-left and prints the path **inside-out**: the filename, then
+its directory, then each level above it, then the start directory from the
+command line. What tells two photos apart is at the END of the path, so that is
+the line at the top, and giving the start dir its own line keeps the block the
+same height however deep the tree gets:
+
+```
+20241125_105419.jpg
+241125_Fort_Flagler/
+24_ramblers/
+/data/www/www_sothh/galleries
+```
+
+Below the path comes the position in the playlist, then the EXIF line. The font
+follows the screen height (default: height / 80) so the overlay stays a caption
+rather than competing with the photo; `--text-size` overrides it if a particular
+panel reads too small or too large.
 
 ### Fill (the default) vs fit
 
