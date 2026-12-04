@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Run cleanup_gallery.py over every www_* directory under a base path.
 
-Companion to generate_all.py (same CLI shape). Intended for the server
-(/var/www), where the site repos live beside each other:
-www_chess, www_daa, www_family, www_misc ...
+Companion to generate_all.py (same CLI shape). Intended for the server, where
+the site repos live beside each other under the web root: www_chess, www_daa,
+www_family, www_misc ... The default base is /var/www, the conventional web root
+that Debian/Ubuntu ship for both apache2 and nginx. This fleet's Apache serves
+DocumentRoot /data/www, which /var/www is a symlink to, so the default finds
+those site dirs too. When the configured base holds nothing matching, the run
+names the base that does rather than reporting zero.
 
 For each matching directory it runs cleanup_gallery.py in place, removing
 orphaned .thumbs/.lr assets (and, after the asset-naming migration, all
@@ -13,6 +17,8 @@ code is non-zero if any directory failed.
 Examples (on the server):
   python3 cleanup_all.py --dry-run               # preview all sites
   python3 cleanup_all.py                         # clean all sites
+  python3 cleanup_all.py --base /data/www        # name the DocumentRoot directly
+  python3 cleanup_all.py --base /var/www/html    # a stock box's document root
   python3 cleanup_all.py --only www_daa          # just one
   python3 cleanup_all.py --exclude www_sothh     # everything except
   python3 cleanup_all.py -- --all                # remove ALL generated files
@@ -32,9 +38,17 @@ from pathlib import Path
 
 DEFAULT_BASE = '/var/www'
 DEFAULT_PATTERN = 'www_*'
+ENV_BASE = 'CLEANUP_BASE'
 SCRIPT_CANDIDATES = [
-    '/var/www/cleanup_gallery.py',
+    '/data/www/simpleGraphy/cleanup_gallery.py',
 ]
+# The bases worth naming in a hint when the configured one turns up empty.
+# /var/www is the default because it is the conventional web root: Debian/Ubuntu
+# ship it for both apache2 and nginx. On this fleet's server /var/www is a symlink
+# to /data/www, where Apache's DocumentRoot actually lives, so the default finds the
+# site dirs there as well - and because the two are one tree, the hint collapses
+# them instead of offering the same directory twice.
+ALT_BASES = ('/var/www', '/var/www/html', '/data/www')
 
 
 def ts():
@@ -43,6 +57,37 @@ def ts():
 
 def log(msg):
     print(f'[{ts()}] {msg}', flush=True)
+
+
+def base_hints(base, pattern):
+    """A one-line hint naming the other plausible bases that do hold directories
+    matching `pattern`, or '' when there is nothing useful to suggest."""
+    try:
+        here = base.resolve()
+    except OSError:
+        here = None
+    hits, seen = [], set()
+    for cand in ALT_BASES:
+        p = Path(cand)
+        if not p.is_dir():
+            continue
+        try:
+            real = p.resolve()
+            if real in seen or (here is not None and real == here):
+                continue
+            seen.add(real)
+            n = sum(1 for d in p.iterdir()
+                    if d.is_dir() and not d.is_symlink()
+                    and fnmatch.fnmatch(d.name, pattern))
+        except OSError:
+            continue
+        if n:
+            hits.append(f'{p} ({n} matching)')
+    if not hits:
+        return ''
+    return (f'hint: no {pattern!r} directories under {base}, but '
+            f'{" and ".join(hits)} do; rerun with --base DIR'
+            f' or set {ENV_BASE}')
 
 
 def find_script(explicit):
@@ -97,8 +142,9 @@ def main():
         description='Run cleanup_gallery.py over every www_* directory.',
         epilog='Flags after -- are passed through to cleanup_gallery.py '
                '(e.g. -- --all or -- --verbose)')
-    parser.add_argument('--base', default=os.environ.get('CLEANUP_BASE', DEFAULT_BASE),
-                        help=f'Base directory to scan (default: {DEFAULT_BASE})')
+    parser.add_argument('--base', default=os.environ.get(ENV_BASE, DEFAULT_BASE),
+                        help=f'Base directory to scan (default: {DEFAULT_BASE}, '
+                             f'or ${ENV_BASE})')
     parser.add_argument('--pattern', default=DEFAULT_PATTERN,
                         help=f'Glob for subdirectories (default: {DEFAULT_PATTERN})')
     parser.add_argument('--script', default=None,
@@ -131,7 +177,9 @@ def main():
 
     base = Path(args.base)
     if not base.is_dir():
-        sys.exit(f'ERROR: base directory not found: {base}')
+        hint = base_hints(base, args.pattern)
+        sys.exit(f'ERROR: base directory not found: {base}\n     '
+                 + (hint or f'hint: pass --base DIR or set {ENV_BASE}'))
 
     script = find_script(args.script)
 
@@ -150,6 +198,9 @@ def main():
 
     if not targets:
         log(f'No directories matching {args.pattern!r} in {base}')
+        hint = base_hints(base, args.pattern)
+        if hint:
+            log(hint)
         return 0
 
     log(f'cleanup_all: {len(targets)} director'

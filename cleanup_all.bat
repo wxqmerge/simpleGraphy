@@ -9,7 +9,8 @@ REM   cleanup_all.bat --only www_misc           just one
 REM   cleanup_all.bat -- --all                  forward --all to cleanup_gallery.py
 REM
 REM Default base: %CLEANUP_BASE% if set, else /var/www (on Windows override
-REM with --base or set CLEANUP_BASE).
+REM with --base or set CLEANUP_BASE).  When the configured base holds no www_*
+REM dirs the run names /var/www/html and /data/www if either one does.
 setlocal
 set "SCRIPT_DIR=%~dp0"
 

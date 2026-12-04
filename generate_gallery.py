@@ -195,7 +195,8 @@ Output Structure:
     parser.add_argument(
         '--auto-faces',
         action='store_true',
-        help='Auto-select folder covers using face detection (requires mediapipe)'
+        help='Auto-select folder covers using face detection (requires dlib; '
+             'overwrites existing .folder_cover files)'
     )
 
     return parser.parse_args()
@@ -1068,7 +1069,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, par
     if heics:
         print(f"  [WARN] {os.path.relpath(directory, root_path) or 'root'}: "
               f"{len(heics)} HEIC/HEIF file(s) - browsers cannot display these; "
-              f"convert with heic2jpeg.sh and delete the source")
+              f"convert with heic2jpeg.py --apply and delete the source")
         for p in heics[:5]:
             stem = str(Path(p).with_suffix(''))
             dup = ' (duplicate of same-named .jpg)' if any(os.path.isfile(stem + e) for e in ('.jpg', '.jpeg')) else ''

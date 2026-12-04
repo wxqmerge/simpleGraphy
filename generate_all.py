@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """Generate galleries for every www_* directory under a base path.
 
-Intended for the server (/var/www), where legacy site dirs live beside each
-other: www_chess, www_daa, www_family, www_misc, www_sothh ...
+Intended for the server, where the site dirs live beside each other under the web
+root: www_chess, www_daa, www_family, www_misc, www_sothh ... The default base is
+/var/www, the conventional web root that Debian/Ubuntu ship for both apache2 and
+nginx. This fleet's Apache serves DocumentRoot /data/www, which /var/www is a
+symlink to, so the default finds those site dirs too. When the configured base
+holds nothing matching, the run names the base that does rather than reporting zero.
 
 For each matching directory it runs generate_gallery.py in place, so every
 directory with images gets an index.html + .thumbs/. Failures are logged and
 the run continues; exit code is non-zero if any directory failed.
 
 Examples (on the server):
-  python3 generate_all.py                          # all www_* in /var/www
+  python3 generate_all.py                          # all www_* under /var/www
   python3 generate_all.py --dry-run                # show what would run
+  python3 generate_all.py --base /data/www         # name the DocumentRoot directly
+  python3 generate_all.py --base /var/www/html     # a stock box's document root
   python3 generate_all.py --only www_daa www_misc  # just these
   python3 generate_all.py --exclude www_sothh      # everything except
   python3 generate_all.py --slideshow --random  # common flags work directly
@@ -31,10 +37,18 @@ from pathlib import Path
 
 DEFAULT_BASE = '/var/www'
 DEFAULT_PATTERN = 'www_*'
+ENV_BASE = 'GALLERY_BASE'
 SCRIPT_CANDIDATES = [
     None,  # filled: dir of this script
-    '/var/www/html/mattshare/generate_gallery.py',
+    '/data/www/simpleGraphy/generate_gallery.py',
 ]
+# The bases worth naming in a hint when the configured one turns up empty.
+# /var/www is the default because it is the conventional web root: Debian/Ubuntu
+# ship it for both apache2 and nginx. On this fleet's server /var/www is a symlink
+# to /data/www, where Apache's DocumentRoot actually lives, so the default finds the
+# site dirs there as well - and because the two are one tree, the hint collapses
+# them instead of offering the same directory twice.
+ALT_BASES = ('/var/www', '/var/www/html', '/data/www')
 
 
 def ts():
@@ -43,6 +57,37 @@ def ts():
 
 def log(msg):
     print(f'[{ts()}] {msg}', flush=True)
+
+
+def base_hints(base, pattern):
+    """A one-line hint naming the other plausible bases that do hold directories
+    matching `pattern`, or '' when there is nothing useful to suggest."""
+    try:
+        here = base.resolve()
+    except OSError:
+        here = None
+    hits, seen = [], set()
+    for cand in ALT_BASES:
+        p = Path(cand)
+        if not p.is_dir():
+            continue
+        try:
+            real = p.resolve()
+            if real in seen or (here is not None and real == here):
+                continue
+            seen.add(real)
+            n = sum(1 for d in p.iterdir()
+                    if d.is_dir() and not d.is_symlink()
+                    and fnmatch.fnmatch(d.name, pattern))
+        except OSError:
+            continue
+        if n:
+            hits.append(f'{p} ({n} matching)')
+    if not hits:
+        return ''
+    return (f'hint: no {pattern!r} directories under {base}, but '
+            f'{" and ".join(hits)} do; rerun with --base DIR'
+            f' or set {ENV_BASE}')
 
 
 def find_script(explicit):
@@ -126,8 +171,9 @@ def main():
         epilog='Common generate_gallery.py flags (--slideshow --random --no-browse '
                '--thumbs N --lr-size N --random-depth N) work directly; all others '
                'go after -- (e.g. -- --some-flag)')
-    parser.add_argument('--base', default=os.environ.get('GALLERY_BASE', DEFAULT_BASE),
-                        help=f'Base directory to scan (default: {DEFAULT_BASE})')
+    parser.add_argument('--base', default=os.environ.get(ENV_BASE, DEFAULT_BASE),
+                        help=f'Base directory to scan (default: {DEFAULT_BASE}, '
+                             f'or ${ENV_BASE})')
     parser.add_argument('--pattern', default=DEFAULT_PATTERN,
                         help=f'Glob for subdirectories (default: {DEFAULT_PATTERN})')
     parser.add_argument('--script', default=None,
@@ -157,7 +203,9 @@ def main():
 
     base = Path(args.base)
     if not base.is_dir():
-        sys.exit(f'ERROR: base directory not found: {base}')
+        hint = base_hints(base, args.pattern)
+        sys.exit(f'ERROR: base directory not found: {base}\n     '
+                 + (hint or f'hint: pass --base DIR or set {ENV_BASE}'))
 
     script = find_script(args.script)
 
@@ -176,6 +224,9 @@ def main():
 
     if not targets:
         log(f'No directories matching {args.pattern!r} in {base}')
+        hint = base_hints(base, args.pattern)
+        if hint:
+            log(hint)
         return 0
 
     log(f'generate_all: {len(targets)} director'
