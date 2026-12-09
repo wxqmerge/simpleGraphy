@@ -1,5 +1,5 @@
 # Move photos into per-date (YYMMDD) folders, at the top level of a folder.
-# Version: 1.1
+# Version: 1.2
 
 #
 # Usage:
@@ -31,6 +31,7 @@ $extensions = @('JPG','jpg','jpeg','JPEG','HEIC','heic','CR2','cr2','ARW','arw',
 $moved = 0
 $skipped = 0
 $renamed = 0
+$failed = 0
 
 # Resolve exiftool once: next to this script, then %USERPROFILE%\bin, then PATH.
 $script:exiftool = $null
@@ -49,9 +50,9 @@ if (-not $script:exiftool) {
 # Verify exiftool actually runs
 if ($script:exiftool) {
     $ver = (& $script:exiftool -ver 2>$null) -join ' '
-    Write-Host "make_date_folders v1.1 | exiftool $ver ($($script:exiftool))"
+    Write-Host "make_date_folders v1.2 | exiftool $ver ($($script:exiftool))"
 } else {
-    Write-Host "make_date_folders v1.1 | WARNING: exiftool not found - undated files will be skipped"
+    Write-Host "make_date_folders v1.2 | WARNING: exiftool not found - undated files will be skipped"
 }
 
 # Return the EXIF capture date as "YYYY.MM.DDHH.MM.SS", or $null if absent.
@@ -106,8 +107,16 @@ function Process-File {
 
     $folder = Join-Path $f.DirectoryName $folderName
     if (-not (Test-Path -LiteralPath $folder)) {
-        New-Item -ItemType Directory -LiteralPath $folder | Out-Null
+        # New-Item has no -LiteralPath in Windows PowerShell 5.1 (the shell the
+        # .bat wrappers launch), so use -Path; folder names are digits only.
+        New-Item -ItemType Directory -Path $folder | Out-Null
         Write-Host "Created: $folder"
+    }
+    if (-not (Test-Path -LiteralPath $folder)) {
+        # v1.1 counted this as a move even though nothing moved - be honest.
+        Write-Host "FAIL (cannot create folder $folder): $($f.Name)"
+        $script:failed++
+        return
     }
 
     $target = Join-Path $folder $newName
@@ -118,6 +127,11 @@ function Process-File {
     }
 
     Move-Item -LiteralPath $f.FullName -Destination $target
+    if (-not $?) {
+        Write-Host "FAIL (move): $($f.Name)"
+        $script:failed++
+        return
+    }
     if ($newName -ne $f.Name) {
         Write-Host "Renamed+Moved: $($f.Name) -> $folder/$newName"
         $script:renamed++
@@ -142,9 +156,14 @@ function Process-File {
 # Move photos at the top level of a directory into their YYMMDD folders.
 function Process-Directory {
     param([string]$Dir)
+    # Each file is enumerated once: Windows wildcards are case-insensitive, so
+    # a .ARW file would otherwise be seen twice (once per 'ARW' and 'arw' entry).
+    $seen = @{}
     foreach ($ext in $extensions) {
         $files = Get-ChildItem -Path (Join-Path $Dir "*.$ext") -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer }
         foreach ($f in $files) {
+            if ($seen.ContainsKey($f.FullName)) { continue }
+            $seen[$f.FullName] = $true
             Process-File $f
         }
     }
@@ -166,4 +185,5 @@ if ($Target -and (Test-Path -LiteralPath $Target -PathType Leaf)) {
     Process-Directory $dir
 }
 
-Write-Host "Done. Moved: $moved | Renamed: $renamed | Skipped: $skipped"
+Write-Host "Done. Moved: $moved | Renamed: $renamed | Skipped: $skipped | Failed: $failed"
+if ($failed -gt 0) { exit 1 }
