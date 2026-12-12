@@ -196,6 +196,9 @@ class SDL2:
                             ctypes.c_uint32, required=False)
         self._wsz = decl('SDL_GetWindowSize', [ctypes.c_void_p, ctypes.c_void_p,
                                                ctypes.c_void_p], required=False)
+        self._setfs = decl('SDL_SetWindowFullscreen',
+                           [ctypes.c_void_p, ctypes.c_uint32], ctypes.c_int,
+                           required=False)
         if lib.SDL_Init(SDL_INIT_VIDEO) != 0:
             sys.exit(f"SDL_Init failed: {self._err()}  (no display? try "
                      f"SDL_VIDEODRIVER=dummy --shot, or startx)")
@@ -1057,9 +1060,31 @@ def main(argv=None):
                 last = time.monotonic()
             elif kind == 'window':
                 ev, d1, d2 = rest
-                # A compositor resize or mode change (common on Wayland): follow
-                # it, and trust the surface size over the logical window size.
                 if ev in (SDL_WINDOWEVENT_RESIZED, SDL_WINDOWEVENT_SIZE_CHANGED):
+                    if not windowed:
+                        # Fullscreen-desktop: the surface must equal the
+                        # output. GNOME/mutter was observed resizing the
+                        # window to panel+24px while the session was still
+                        # starting; following that drew past the panel and
+                        # left the desktop showing along two edges. So hold
+                        # the display geometry, and push the fullscreen
+                        # request back whenever the compositor took the
+                        # window out of fullscreen or resized the surface.
+                        ow, oh = sdl.output_size()
+                        _, _, wf2 = sdl.window_state()
+                        odd = ((ow, oh) not in ((0, 0), (sw, sh)) or
+                               (wf2 is not None and
+                                not any('fullscreen' in f for f in wf2)))
+                        if odd and sdl._setfs and sdl.win:
+                            sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                        if a.verbose and odd:
+                            print(f'  note: compositor reported {d1}x{d2} '
+                                  f'(surface {ow}x{oh}); holding fullscreen '
+                                  f'{sw}x{sh}', flush=True)
+                        continue
+                    # Windowed: a compositor resize or mode change is real -
+                    # follow it, and trust the surface size over the logical
+                    # window size.
                     ow, oh = sdl.output_size()
                     nw, nh = (ow, oh) if (ow > 64 and oh > 64) else (d1, d2)
                     if nw > 64 and nh > 64 and (nw, nh) != (sw, sh):
