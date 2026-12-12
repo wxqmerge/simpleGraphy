@@ -971,6 +971,54 @@ def main(argv=None):
         _, _, wf2 = sdl.window_state()
         lost = wf2 is not None and not any('fullscreen' in f for f in wf2)
         return (lost or (ow, oh) not in ((0, 0), (sw, sh))), ow, oh, lost
+
+    # Mutter reconfigures a freshly mapped fullscreen window once -
+    # seen as a 3840x2184 surface on the 3840x2160 panel, on every
+    # launch, right after creation. Session settling is not the
+    # cause (a 10 s sleep before the launch did not prevent it), and
+    # the anomaly persists past any short re-check, so a correction
+    # will be needed - the only question is whether it is visible.
+    # Correcting after photo 1 is presented is a jump; correcting an
+    # unpresented window is invisible. So hold the first present for
+    # a quiet beat on wayland: pump, catch the reconfiguration, fix
+    # it before anything is on screen. The in-flight guard below
+    # stays armed for anything that arrives late anyway.
+    if not windowed and sdl.current_driver() == 'wayland':
+        settle_until = time.monotonic() + 2.0
+        odd_since = 0.0
+        while time.monotonic() < settle_until:
+            for kind, *rest in sdl.pump():
+                if kind == 'quit':
+                    sdl.close()
+                    return 0
+            now = time.monotonic()
+            odd, ow, oh, lost = fs_anomaly()
+            if odd and sdl._setfs and sdl.win:
+                if not odd_since:
+                    odd_since = now
+                elif now - odd_since >= 0.5 and now - last_poke >= 2.0:
+                    last_poke = now
+                    if lost:
+                        sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                    else:
+                        sdl._setfs(sdl.win, 0)
+                        sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                    if a.verbose:
+                        print(f'  note: surface {ow}x{oh} during the quiet '
+                              f'beat; re-asserted fullscreen {sw}x{sh} '
+                              f'before first present', flush=True)
+                    odd_since = 0.0
+            elif not odd:
+                odd_since = 0.0
+            time.sleep(0.05)
+        if a.verbose:
+            odd, ow, oh, _ = fs_anomaly()
+            surf = f'{ow}x{oh}' if (ow, oh) != (0, 0) else 'unknown'
+            print(f'  note: first present - surface {surf}, held '
+                  f'{sw}x{sh}' + ('' if not odd else
+                                  ' (odd; in-flight guard armed)'),
+                  flush=True)
+
     photo = None
     info = []
     running = True
