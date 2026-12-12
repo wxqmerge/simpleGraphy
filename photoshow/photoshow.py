@@ -961,6 +961,7 @@ def main(argv=None):
     is_playing = True
     fill_mode = a.fill
     last = time.monotonic()
+    last_poke = 0.0
     photo = None
     info = []
     running = True
@@ -1066,21 +1067,32 @@ def main(argv=None):
                         # output. GNOME/mutter was observed resizing the
                         # window to panel+24px while the session was still
                         # starting; following that drew past the panel and
-                        # left the desktop showing along two edges. So hold
-                        # the display geometry, and push the fullscreen
-                        # request back whenever the compositor took the
-                        # window out of fullscreen or resized the surface.
+                        # left the desktop showing along two edges, and
+                        # holding the right size alone left every photo
+                        # after the first stretched onto the wrong
+                        # surface. So hold the display geometry AND force
+                        # the compositor back: SDL_SetWindowFullscreen
+                        # no-ops while the flags still say fullscreen, so
+                        # the state has to be toggled - with a cooldown,
+                        # never storming the compositor.
                         ow, oh = sdl.output_size()
                         _, _, wf2 = sdl.window_state()
-                        odd = ((ow, oh) not in ((0, 0), (sw, sh)) or
-                               (wf2 is not None and
-                                not any('fullscreen' in f for f in wf2)))
-                        if odd and sdl._setfs and sdl.win:
-                            sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
-                        if a.verbose and odd:
-                            print(f'  note: compositor reported {d1}x{d2} '
-                                  f'(surface {ow}x{oh}); holding fullscreen '
-                                  f'{sw}x{sh}', flush=True)
+                        lost = (wf2 is not None and
+                                not any('fullscreen' in f for f in wf2))
+                        odd = lost or ((ow, oh) not in ((0, 0), (sw, sh)))
+                        now = time.monotonic()
+                        if odd and sdl._setfs and sdl.win and now - last_poke >= 2.0:
+                            last_poke = now
+                            if lost:
+                                sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                            else:
+                                sdl._setfs(sdl.win, 0)
+                                sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                            if a.verbose:
+                                print(f'  note: compositor reported {d1}x{d2} '
+                                      f'(surface {ow}x{oh}); re-asserted '
+                                      f'fullscreen {sw}x{sh}', flush=True)
+                            draw()            # resync the held frame
                         continue
                     # Windowed: a compositor resize or mode change is real -
                     # follow it, and trust the surface size over the logical
