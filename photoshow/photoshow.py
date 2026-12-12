@@ -962,6 +962,15 @@ def main(argv=None):
     fill_mode = a.fill
     last = time.monotonic()
     last_poke = 0.0
+    poke_at = 0.0
+
+    def fs_anomaly():
+        """(odd, ow, oh, lost): the surface is not the held display geometry,
+        or the fullscreen flags are gone. Read-only; the caller decides."""
+        ow, oh = sdl.output_size()
+        _, _, wf2 = sdl.window_state()
+        lost = wf2 is not None and not any('fullscreen' in f for f in wf2)
+        return (lost or (ow, oh) not in ((0, 0), (sw, sh))), ow, oh, lost
     photo = None
     info = []
     running = True
@@ -1064,35 +1073,18 @@ def main(argv=None):
                 if ev in (SDL_WINDOWEVENT_RESIZED, SDL_WINDOWEVENT_SIZE_CHANGED):
                     if not windowed:
                         # Fullscreen-desktop: the surface must equal the
-                        # output. GNOME/mutter was observed resizing the
-                        # window to panel+24px while the session was still
-                        # starting; following that drew past the panel and
-                        # left the desktop showing along two edges, and
-                        # holding the right size alone left every photo
-                        # after the first stretched onto the wrong
-                        # surface. So hold the display geometry AND force
-                        # the compositor back: SDL_SetWindowFullscreen
-                        # no-ops while the flags still say fullscreen, so
-                        # the state has to be toggled - with a cooldown,
-                        # never storming the compositor.
-                        ow, oh = sdl.output_size()
-                        _, _, wf2 = sdl.window_state()
-                        lost = (wf2 is not None and
-                                not any('fullscreen' in f for f in wf2))
-                        odd = lost or ((ow, oh) not in ((0, 0), (sw, sh)))
-                        now = time.monotonic()
-                        if odd and sdl._setfs and sdl.win and now - last_poke >= 2.0:
-                            last_poke = now
-                            if lost:
-                                sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
-                            else:
-                                sdl._setfs(sdl.win, 0)
-                                sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
-                            if a.verbose:
-                                print(f'  note: compositor reported {d1}x{d2} '
-                                      f'(surface {ow}x{oh}); re-asserted '
-                                      f'fullscreen {sw}x{sh}', flush=True)
-                            draw()            # resync the held frame
+                        # output, so the display geometry is held - but
+                        # never fight the compositor over a transient
+                        # resize. GNOME/mutter was seen resizing the
+                        # window to panel+24px while the session was
+                        # still starting; following that redrew past the
+                        # panel, and re-asserting on the spot is itself
+                        # visible: the window briefly stops covering the
+                        # screen (a jump, and a bar along one edge for
+                        # whatever photo is up). Re-check after a beat
+                        # and force only what persists.
+                        if fs_anomaly()[0]:
+                            poke_at = time.monotonic() + 1.0
                         continue
                     # Windowed: a compositor resize or mode change is real -
                     # follow it, and trust the surface size over the logical
@@ -1104,6 +1096,29 @@ def main(argv=None):
                         font = pick_font(a.font, overlay_font_size(a.text_size, sh))
                         load_at(pos)          # decoded for the new surface
                         draw()
+
+        if poke_at and time.monotonic() >= poke_at:
+            odd, ow, oh, lost = fs_anomaly()
+            now = time.monotonic()
+            if not odd:
+                poke_at = 0.0                    # self-corrected; stay quiet
+            elif sdl._setfs and sdl.win and now - last_poke >= 2.0:
+                poke_at = 0.0
+                last_poke = now
+                if lost:
+                    sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                else:
+                    sdl._setfs(sdl.win, 0)
+                    sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                if a.verbose:
+                    print(f'  note: surface still {ow}x{oh} a second after '
+                          f'the resize; re-asserted fullscreen {sw}x{sh}',
+                          flush=True)
+                draw()            # resync the held frame
+            elif sdl._setfs and sdl.win:
+                poke_at = now + 1.0               # cooling down; retry later
+            else:
+                poke_at = 0.0
 
         if is_playing and time.monotonic() - last >= interval:
             last = time.monotonic()
