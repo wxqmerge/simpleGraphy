@@ -972,17 +972,18 @@ def main(argv=None):
         lost = wf2 is not None and not any('fullscreen' in f for f in wf2)
         return (lost or (ow, oh) not in ((0, 0), (sw, sh))), ow, oh, lost
 
-    # Mutter reconfigures a freshly mapped fullscreen window once -
-    # seen as a 3840x2184 surface on the 3840x2160 panel, on every
-    # launch, right after creation. Session settling is not the
-    # cause (a 10 s sleep before the launch did not prevent it), and
-    # the anomaly persists past any short re-check, so a correction
-    # will be needed - the only question is whether it is visible.
-    # Correcting after photo 1 is presented is a jump; correcting an
-    # unpresented window is invisible. So hold the first present for
-    # a quiet beat on wayland: pump, catch the reconfiguration, fix
-    # it before anything is on screen. The in-flight guard below
-    # stays armed for anything that arrives late anyway.
+    # Mutter reconfigures a freshly mapped fullscreen window to
+    # panel+24px on every launch (a 10 s sleep did not prevent it:
+    # this is the window's birth, not session settling), and toggling
+    # does not immediately undo it - the first present can still land
+    # on a 3840x2184 surface. What the toggle buys is the window
+    # state: without one, mutter left the window not covering the
+    # panel (the border era). So on wayland fullscreen, hold the
+    # first present for a quiet beat and toggle there - correcting
+    # an unpresented window is invisible. The in-flight guard below
+    # fights only genuine state loss; size-only oddities are held
+    # and logged, never toggled, because a mid-run toggle is a
+    # visible jump for a ~1% stretch nobody can see.
     if not windowed and sdl.current_driver() == 'wayland':
         settle_until = time.monotonic() + 2.0
         odd_since = 0.0
@@ -1122,15 +1123,16 @@ def main(argv=None):
                     if not windowed:
                         # Fullscreen-desktop: the surface must equal the
                         # output, so the display geometry is held - but
-                        # never fight the compositor over a transient
-                        # resize. GNOME/mutter was seen resizing the
-                        # window to panel+24px while the session was
-                        # still starting; following that redrew past the
-                        # panel, and re-asserting on the spot is itself
-                        # visible: the window briefly stops covering the
-                        # screen (a jump, and a bar along one edge for
-                        # whatever photo is up). Re-check after a beat
-                        # and force only what persists.
+                        # never fight the compositor over its resize
+                        # noise. Mutter reconfigures a freshly mapped
+                        # window to panel+24px on every launch (session
+                        # settling is not the cause), and following that
+                        # redrew past the panel. The re-check below
+                        # decides what to do: genuine state loss is
+                        # toggled back even mid-run; a size-only oddity
+                        # with the flags intact is logged and held,
+                        # because a visible jump is worse than the ~1%
+                        # stretch nobody can see.
                         if fs_anomaly()[0]:
                             poke_at = time.monotonic() + 1.0
                         continue
@@ -1150,23 +1152,30 @@ def main(argv=None):
             now = time.monotonic()
             if not odd:
                 poke_at = 0.0                    # self-corrected; stay quiet
+            elif not lost:
+                # Size-only oddity, flags intact: mutter's +24px
+                # surface. Holding the geometry renders ~1% stretched
+                # onto it - imperceptible on photos, and the owner's
+                # verdict on exactly that state is "rest look great".
+                # A toggle here would be a visible jump for nothing,
+                # so log it and hold.
+                poke_at = 0.0
+                if a.verbose:
+                    print(f'  note: compositor surface {ow}x{oh} vs held '
+                          f'{sw}x{sh}; flags intact - holding, no toggle '
+                          f'(one would be a visible jump)', flush=True)
             elif sdl._setfs and sdl.win and now - last_poke >= 2.0:
+                # The window genuinely left fullscreen: that damage is
+                # visible, so toggle it back even mid-run.
                 poke_at = 0.0
                 last_poke = now
-                if lost:
-                    sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
-                else:
-                    sdl._setfs(sdl.win, 0)
-                    sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
                 if a.verbose:
-                    print(f'  note: surface still {ow}x{oh} a second after '
-                          f'the resize; re-asserted fullscreen {sw}x{sh}',
-                          flush=True)
+                    print(f'  note: fullscreen flags lost; re-asserted '
+                          f'{sw}x{sh}', flush=True)
                 draw()            # resync the held frame
-            elif sdl._setfs and sdl.win:
-                poke_at = now + 1.0               # cooling down; retry later
             else:
-                poke_at = 0.0
+                poke_at = now + 1.0               # cooling down; retry later
 
         if is_playing and time.monotonic() - last >= interval:
             last = time.monotonic()
