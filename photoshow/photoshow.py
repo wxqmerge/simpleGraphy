@@ -338,6 +338,16 @@ class SDL2:
         self.win = self.lib.SDL_CreateWindow(title.encode(), x, y, w, h, flags)
         if not self.win:
             sys.exit(f"SDL_CreateWindow failed: {self._err()}")
+        if desktop and self._setfs:
+            # Send the protocol fullscreen request explicitly: SDL2's
+            # wayland backend is not guaranteed to apply a creation-time
+            # flag, and if the compositor never receives the request the
+            # window stays protocol-wise windowed (observed on the U50:
+            # a 3840x2184 surface on a 3840x2160 panel, and coverage
+            # lost after the first present - the border era). One call
+            # here, before anything is mapped, is invisible if it works
+            # and harmless if it does not.
+            self._setfs(self.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
         for flags in (SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC,
                       SDL_RENDERER_ACCELERATED, SDL_RENDERER_SOFTWARE):
             self.rnd = self.lib.SDL_CreateRenderer(self.win, -1, flags)
@@ -974,16 +984,13 @@ def main(argv=None):
 
     # Mutter reconfigures a freshly mapped fullscreen window to
     # panel+24px on every launch (a 10 s sleep did not prevent it:
-    # this is the window's birth, not session settling), and toggling
-    # does not immediately undo it - the first present can still land
-    # on a 3840x2184 surface. What the toggle buys is the window
-    # state: without one, mutter left the window not covering the
-    # panel (the border era). So on wayland fullscreen, hold the
-    # first present for a quiet beat and toggle there - correcting
-    # an unpresented window is invisible. The in-flight guard below
-    # fights only genuine state loss; size-only oddities are held
-    # and logged, never toggled, because a mid-run toggle is a
-    # visible jump for a ~1% stretch nobody can see.
+    # this is the window's birth, not session settling). The explicit
+    # fullscreen request in open() is the root fix; this beat is the
+    # invisible insurance - hold the first present, catch any oddity,
+    # toggle there, where correcting is free. The in-flight guard
+    # below keeps toggling too: the log-only experiment brought the
+    # border back, so the mid-run toggle is load-bearing for
+    # coverage, jump and all.
     if not windowed and sdl.current_driver() == 'wayland':
         settle_until = time.monotonic() + 2.0
         odd_since = 0.0
@@ -1123,16 +1130,15 @@ def main(argv=None):
                     if not windowed:
                         # Fullscreen-desktop: the surface must equal the
                         # output, so the display geometry is held - but
-                        # never fight the compositor over its resize
-                        # noise. Mutter reconfigures a freshly mapped
-                        # window to panel+24px on every launch (session
-                        # settling is not the cause), and following that
-                        # redrew past the panel. The re-check below
-                        # decides what to do: genuine state loss is
-                        # toggled back even mid-run; a size-only oddity
-                        # with the flags intact is logged and held,
-                        # because a visible jump is worse than the ~1%
-                        # stretch nobody can see.
+                        # never follow the compositor's resize. Mutter
+                        # reconfigures a freshly mapped window to
+                        # panel+24px on every launch, and following that
+                        # redrew past the panel. The explicit fullscreen
+                        # request at window creation is the root fix;
+                        # the re-check below is the safety net that
+                        # keeps the window covering the panel - the
+                        # log-only experiment brought the border back,
+                        # so the mid-run toggle is load-bearing.
                         if fs_anomaly()[0]:
                             poke_at = time.monotonic() + 1.0
                         continue
@@ -1152,27 +1158,18 @@ def main(argv=None):
             now = time.monotonic()
             if not odd:
                 poke_at = 0.0                    # self-corrected; stay quiet
-            elif not lost:
-                # Size-only oddity, flags intact: mutter's +24px
-                # surface. Holding the geometry renders ~1% stretched
-                # onto it - imperceptible on photos, and the owner's
-                # verdict on exactly that state is "rest look great".
-                # A toggle here would be a visible jump for nothing,
-                # so log it and hold.
-                poke_at = 0.0
-                if a.verbose:
-                    print(f'  note: compositor surface {ow}x{oh} vs held '
-                          f'{sw}x{sh}; flags intact - holding, no toggle '
-                          f'(one would be a visible jump)', flush=True)
             elif sdl._setfs and sdl.win and now - last_poke >= 2.0:
-                # The window genuinely left fullscreen: that damage is
-                # visible, so toggle it back even mid-run.
                 poke_at = 0.0
                 last_poke = now
-                sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                if lost:
+                    sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                else:
+                    sdl._setfs(sdl.win, 0)
+                    sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
                 if a.verbose:
-                    print(f'  note: fullscreen flags lost; re-asserted '
-                          f'{sw}x{sh}', flush=True)
+                    print(f'  note: surface still {ow}x{oh} a second after '
+                          f'the resize; re-asserted fullscreen {sw}x{sh}',
+                          flush=True)
                 draw()            # resync the held frame
             else:
                 poke_at = now + 1.0               # cooling down; retry later
