@@ -115,7 +115,7 @@ function Process-File {
 # Rename undated photos in a directory tree (recursively), in place.
 function Process-Directory {
     param([string]$Dir)
-    $files = Get-ChildItem -Path $Dir -Recurse -ErrorAction SilentlyContinue | Where-Object {
+    $files = Get-ChildItem -LiteralPath $Dir -Recurse -ErrorAction SilentlyContinue | Where-Object {
         -not $_.PSIsContainer -and $_.Name -match $extPattern
     }
     foreach ($f in $files) {

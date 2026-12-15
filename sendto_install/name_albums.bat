@@ -1,5 +1,10 @@
 @echo off
-setlocal EnableDelayedExpansion
+REM No EnableDelayedExpansion here: the parse loop accumulates dragged paths
+REM into PSARGS, and delayed expansion eats every ! inside them, silently
+REM corrupting filenames like trip!2026.zip. The %PSARGS% form is what the
+REM sibling wrappers use, and the goto-based loop re-parses each turn, so it
+REM always sees the current value.
+setlocal
 set "BIN_DIR=%USERPROFILE%\bin"
 set "SCRIPT_DIR=%~dp0"
 REM Find the .ps1: prefer %USERPROFILE%\bin, fall back to next to this .bat
@@ -55,7 +60,7 @@ if /I "%~1"=="--yes" ( set "FLAGS=%FLAGS% -Apply" & shift & goto parse )
 if /I "%~1"=="-n" ( set "FLAGS=%FLAGS% -DryRun" & shift & goto parse )
 if /I "%~1"=="--dry-run" ( set "FLAGS=%FLAGS% -DryRun" & shift & goto parse )
 if /I "%~1"=="-noexif" ( set "FLAGS=%FLAGS% -NoExif" & shift & goto parse )
-set "PSARGS=!PSARGS! "%~1""
+set "PSARGS=%PSARGS% "%~1""
 shift
 goto parse
 

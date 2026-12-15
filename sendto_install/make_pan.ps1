@@ -68,8 +68,11 @@ else {
 $dest = Join-Path $base $destName
 if (-not (Test-Path -LiteralPath $dest -PathType Container)) {
     try {
-        # fails terminably if $dest exists as a file
-        New-Item -ItemType Directory -Path $dest -ErrorAction Stop | Out-Null
+        # .NET instead of New-Item: PS 5.1 has no -LiteralPath on New-Item, and
+        # its -Path wildcard-resolves, so a folder name containing [ ] * ? would
+        # break creation. Directory.CreateDirectory takes the path literally and
+        # still fails terminably if $dest exists as a file.
+        [void][System.IO.Directory]::CreateDirectory($dest)
     }
     catch {
         Write-Error "Cannot create folder: $dest"

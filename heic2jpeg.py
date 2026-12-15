@@ -104,8 +104,27 @@ def find_sources(roots, fix_ext):
     return found, heif_in_jpg, jpeg_in_heic
 
 
+def strip_orientation(exif_blob):
+    """The EXIF blob without tag 274 (Orientation). The pixels are transposed
+    before saving, so a surviving orientation tag would make EXIF-respecting
+    viewers rotate the photo a second time. A blob that cannot be parsed is
+    dropped entirely: it might carry exactly the tag we could not strip, and
+    losing incidental EXIF is cheaper than a double-rotated photo."""
+    if not exif_blob:
+        return b''
+    try:
+        exif = Image.Exif()
+        exif.load(exif_blob)
+        if 274 in exif:
+            del exif[274]
+        return exif.tobytes()
+    except Exception:
+        return b''
+
+
 def verify_jpeg(path, want_size):
-    """Re-read the finished JPEG: real header, decodable, right dimensions."""
+    """Re-read the finished JPEG: real header, decodable, right dimensions,
+    and no orientation tag left behind (the pixels are already baked in)."""
     with open(path, 'rb') as fh:
         if fh.read(3) != b'\xff\xd8\xff':
             raise ValueError('missing JPEG header')
@@ -115,8 +134,11 @@ def verify_jpeg(path, want_size):
         im.verify()
     with Image.open(path) as im:
         got = im.size
+        orient = im.getexif().get(274, 1)
     if got != want_size:
         raise ValueError(f'size changed: {want_size} -> {got}')
+    if orient != 1:
+        raise ValueError(f'orientation tag {orient} survived the transpose')
     return got
 
 
@@ -143,8 +165,9 @@ def convert_one(job):
     part = dst.with_name(dst.name + '.part')
     try:
         with Image.open(src) as im:
-            exif = im.info.get('exif') or b''
-            # Baking the orientation in means nothing downstream has to read tag 274.
+            # Baking the orientation in means nothing downstream has to read tag 274,
+            # so the tag itself must not survive into the saved blob.
+            exif = strip_orientation(im.info.get('exif') or b'')
             im = ImageOps.exif_transpose(im)
             want = im.size
             if im.mode != 'RGB':

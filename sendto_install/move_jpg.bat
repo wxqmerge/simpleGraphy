@@ -53,6 +53,9 @@ goto end
 
 REM --- Run ---
 :run
+REM Explorer "copy path" of a folder ends with \; %%~nxI on a trailing-backslash
+REM path yields no name at all, so strip it like every sibling wrapper does.
+if defined TARGET if "%TARGET:~-1%"=="\" set "TARGET=%TARGET:~0,-1%"
 set "DIR="
 if defined TARGET goto have_target
 set "DIR=%CD%"

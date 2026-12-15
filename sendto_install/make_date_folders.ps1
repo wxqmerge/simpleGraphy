@@ -160,7 +160,9 @@ function Process-Directory {
     # a .ARW file would otherwise be seen twice (once per 'ARW' and 'arw' entry).
     $seen = @{}
     foreach ($ext in $extensions) {
-        $files = Get-ChildItem -Path (Join-Path $Dir "*.$ext") -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer }
+        # -LiteralPath keeps [ ] * ? in the folder name out of wildcard duty;
+        # -Filter wildcards are the intended part and stay.
+        $files = Get-ChildItem -LiteralPath $Dir -Filter "*.$ext" -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer }
         foreach ($f in $files) {
             if ($seen.ContainsKey($f.FullName)) { continue }
             $seen[$f.FullName] = $true
