@@ -5,6 +5,11 @@
 # own domain, using nginx + Let's Encrypt (certbot). Set DOMAIN via env
 # var or the defaults below.
 #
+# GENERIC TEMPLATE - never verified against a live box. The project's actual
+# gallery server runs APACHE (nginx installed but disabled there), so treat
+# this as a starting point for an nginx deployment, not documentation of how
+# the sites are served.
+#
 # The gallery is a static site (index.html + .thumbs/ + .lr/ + subdirs) and is
 # NOT in git (galleries/ is gitignored), so transfer it to the server first:
 #
@@ -94,7 +99,7 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "  [dry-run] rsync -a --delete $SRC_DIR/ $WEB_ROOT/   (skipped if source == web root)"
   echo "  [dry-run] sudo chown -R $DEPLOY_USER:$SHARED_GROUP $WEB_ROOT"
   echo "  [dry-run] find $WEB_ROOT -type d -exec chmod 755 {} +"
-  echo "  [dry-run] find $WEB_ROOT -type f -exec chmod 644 {} +"
+  echo "  [dry-run] chmod 644 on index.html + .thumbs/ + .lr/ only (generated assets)"
 else
   if ! command -v rsync &>/dev/null; then
     echo "ERROR: rsync not installed. Install it: sudo apt install rsync"
@@ -104,13 +109,22 @@ else
   WEB_ABS="$(cd "$WEB_ROOT" && pwd)"
   if [ "$SRC_ABS" = "$WEB_ABS" ]; then
     echo "  Source and web root are the same directory — serving in place, skipping copy."
-  else
+  elif [ "${ALLOW_DELETE:-0}" = 1 ]; then
     rsync -a --delete "$SRC_DIR/" "$WEB_ROOT/"
+  else
+    # --delete wipes anything in the web root that is not in the source; a
+    # mistyped SRC_DIR would silently destroy the site. Opt-in only
+    # (ALLOW_DELETE=1), 2026-12-15 audit.
+    echo "  NOTE: syncing WITHOUT --delete (set ALLOW_DELETE=1 to mirror-delete)"
+    rsync -a "$SRC_DIR/" "$WEB_ROOT/"
   fi
-  # Fix ownership and permissions (standard shared deploy): deploy user owns, www-data group reads
+  # Fix ownership and permissions (standard shared deploy): deploy user owns, www-data group reads.
+  # chmod is scoped to GENERATED assets - directories and the files the gallery
+  # tool writes - so source photos under the web root keep their own modes
+  # (blanket 644 over everything, the old behaviour, also rewrote user data).
   srun chown -R "${DEPLOY_USER}:${SHARED_GROUP}" "$WEB_ROOT"
   find "$WEB_ROOT" -type d -exec chmod 755 {} +
-  find "$WEB_ROOT" -type f -exec chmod 644 {} +
+  find "$WEB_ROOT" -type f \( -name 'index.html' -o -path '*/.thumbs/*' -o -path '*/.lr/*' \) -exec chmod 644 {} +
 fi
 echo "  Done."
 

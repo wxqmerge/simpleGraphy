@@ -81,15 +81,12 @@ def test_page(idx_path):
             continue
         
         resolved = resolve(dirpath, href)
-        # Breadcrumb hrefs end in index.html; target dir must exist (page may not, e.g. Root above galleries)
+        # Breadcrumb hrefs end in index.html; target dir must exist (page may not, e.g. Root above galleries).
+        # No Root special case here (removed 2026-12-15): it auto-passed every
+        # depth-1 Root crumb whatever the href, and its comment claimed href=''
+        # while the generator emits '../index.html' - a broken link was invisible.
         exists = os.path.isdir(os.path.dirname(resolved))
-        
-        # Special case: root link from galleries/ should go to parent of galleries/
-        if name == 'Root' and rel.count('/') == 0:
-            # From galleries root, href='' means current page
-            results.append((f'{rel}/ breadcrumb "{name}"', True, f'href="{href}"'))
-            continue
-        
+
         status = GREEN + 'OK' + RESET if exists else RED + 'BAD' + RESET
         detail = f'-> {os.path.basename(resolved)}'
         results.append((f'{rel}/ breadcrumb "{name}" ({status})', exists, detail))
@@ -151,6 +148,13 @@ def test_page(idx_path):
 # ============================================================
 # Main
 # ============================================================
+if not os.path.isdir(GALLERIES_ROOT):
+    # A green run over zero pages is worse than a red one: the tree is
+    # gitignored, so a fresh clone used to 'pass' with nothing tested.
+    print('galleries/ tree missing - run the generator first '
+          '(python generate_gallery.py galleries/ --slideshow --random)')
+    sys.exit(2)
+
 pages = find_pages()
 print(f'\n{BOLD}{CYAN}Quick Navigation Test - {len(pages)} pages{RESET}\n')
 

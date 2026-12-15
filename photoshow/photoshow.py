@@ -2,9 +2,10 @@
 """photoshow.py - fullscreen photo viewer for Linux, the port of slideshow.exe
 and random.exe.
 
-Same behaviour as the Windows apps, same overlay, same keys, and the same two
-modes in one file (--random is the difference between them) so the overlay code
-cannot drift apart the way the two C# copies did.
+Same behaviour as the Windows apps, same overlay, the same keys (plus F
+fit/fill, which the Windows pair does not have - they are fit-only), and the
+same two modes in one file (--random is the difference between them) so the
+overlay code cannot drift apart the way the two C# copies did.
 
   photoshow.py FOLDER [SECONDS]            sequential (slideshow.exe)
   photoshow.py FOLDER [SECONDS] --random   shuffled (random.exe)
@@ -16,6 +17,9 @@ Keys
   Left / Right    previous / next
   S               next display
   E               open the photo's folder (xdg-open, else copy the path)
+  F               fit (whole photo) / fill (cover the screen)
+  G               the photo's GPS fix, as a geo: URI for GPXSee
+  ? / H           the available keys, on screen
   Esc             quit
   mouse           left next, right previous; clicking also copies the path
 
@@ -47,7 +51,6 @@ import struct
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 try:
     import PIL
@@ -144,7 +147,7 @@ class SDL2:
             except AttributeError:
                 if required:
                     sys.exit(f'this libSDL2 does not export {name} - install the '
-                             f'standard libsdl2 package')
+                             'standard libsdl2 package')
                 return None
             if argtypes is not None:
                 fn.argtypes = argtypes
@@ -393,10 +396,10 @@ class SDL2:
         self.lib.SDL_SetClipboardText(text.encode('utf-8', 'replace'))
 
     def pump(self):
-        """Yield ('quit',) / ('key', sym) / ('mouse', button) / ('window', ev, w, h)
-        for pending events. SDL_Event is 56 bytes; fields come out at the offsets
-        from SDL_events.h, unpacked explicitly (little- and big-endian both work
-        because SDL uses the native order)."""
+        """Yield ('quit',) / ('key', sym, repeat) / ('mouse', button) /
+        ('window', ev, w, h) for pending events. SDL_Event is 56 bytes; fields
+        come out at the offsets from SDL_events.h, unpacked explicitly (little-
+        and big-endian both work because SDL uses the native order)."""
         while True:
             n = self.lib.SDL_PollEvent(ctypes.byref(self.event))
             if not n:
@@ -406,11 +409,16 @@ class SDL2:
             if etype == SDL_QUIT:
                 yield ('quit',)
             elif etype == SDL_KEYDOWN:
-                # SDL_KeyboardEvent: state@12, keysym.scancode@16, keysym.sym@20
-                yield ('key', struct.unpack_from('<i', raw, 20)[0])
+                # SDL_KeyboardEvent: state@12, repeat@13, keysym.scancode@16,
+                # keysym.sym@20
+                yield ('key', struct.unpack_from('<i', raw, 20)[0],
+                       struct.unpack_from('<B', raw, 13)[0])
             elif etype == SDL_MOUSEBUTTONDOWN:
-                # SDL_MouseButtonEvent: x@12, y@16, button@20, state@21
-                yield ('mouse', struct.unpack_from('<B', raw, 20)[0])
+                # SDL_MouseButtonEvent: which@12, button@16, state@17,
+                # clicks@18, x@20, y@24. (2026-12-15 audit: the button used to
+                # be read at 20 - the low byte of x - so clicks were mostly
+                # dropped and mouse navigation never actually worked.)
+                yield ('mouse', struct.unpack_from('<B', raw, 16)[0])
             elif etype == SDL_WINDOWEVENT:
                 # SDL_WindowEvent: event@12, padding, data1@16, data2@20
                 ev = struct.unpack_from('<B', raw, 12)[0]
@@ -484,6 +492,12 @@ MAKE_NOISE = {'corporation', 'corp', 'company', 'co', 'inc', 'limited', 'ltd',
               'technologies', 'technology', 'optical', 'imaging', 'systems',
               'electronics', 'industries', 'camera'}
 
+# Brands the overlay never prints: the model name already says the maker.
+# Owner's decision 2026-12-15: 'Apple' + 'iPhone 14 Pro' prints 'iPhone 14
+# Pro'. A brand NOT here keeps its name unless the model repeats it ('SONY'
+# + 'ILCE-7RM4' stays 'SONY ILCE-7RM4').
+REDUNDANT_BRANDS = {'apple'}
+
 
 def words(s):
     """Lower-case alphanumeric words of a string, punctuation as separators."""
@@ -508,30 +522,94 @@ def clean_make(make):
 
 
 def camera_name(make, model):
-    """Say the brand once, without its legal tail. If every real word of the
-    maker string already appears in the model, print the model alone: 'NIKON
-    CORPORATION' + 'NIKON D850' becomes 'NIKON D850'. Where the model does not
-    name its maker, both stay, because 'SONY' + 'ILCE-7RM4' is not a repeat."""
+    """Say the brand once, without its legal tail. Print the model alone when
+    every real word of the maker is either already in the model ('NIKON
+    CORPORATION' + 'NIKON D850' -> 'NIKON D850') or a brand that never needs
+    printing ('Apple' + 'iPhone 14 Pro' -> 'iPhone 14 Pro'). Otherwise both
+    stay, because 'SONY' + 'ILCE-7RM4' is not a repeat."""
     make, model = (make or '').strip(), (model or '').strip()
     if not make:
         return model or None
     if not model:
         return clean_make(make)
     real = [w for w in words(make) if w not in MAKE_NOISE]
-    if real and all(w in set(words(model)) for w in real):
+    model_words = set(words(model))
+    if real and all(w in REDUNDANT_BRANDS or w in model_words for w in real):
         return model
     return f'{clean_make(make)} {model}'
 
 
+def gps_decimal(ifd):
+    """(lat, lon) in decimal degrees from a GPS IFD, or None. Values are
+    (deg, min, sec) rationals, refs N/S and E/W; a 0,0 pair is a fix the
+    camera never got, so it counts as no data."""
+    try:
+        lat, lon = _dms(ifd.get(2)), _dms(ifd.get(4))
+        if lat is None or lon is None:
+            return None
+        if _ref(ifd, 1, 'N') == 'S':
+            lat = -lat
+        if _ref(ifd, 3, 'E') == 'W':
+            lon = -lon
+        if abs(lat) < 1e-7 and abs(lon) < 1e-7:
+            return None
+        return lat, lon
+    except Exception:
+        return None
+
+
+def _ref(ifd, tag, default):
+    """A GPS hemisphere letter as a clean 'N'/'S'/'E'/'W'. Some decode paths
+    hand the value over as bytes, and str(b'S') is "b'S'", which would never
+    match - flipping the sign of the wrong hemisphere."""
+    v = ifd.get(tag, default)
+    if isinstance(v, bytes):
+        v = v.decode('ascii', 'replace')
+    return str(v).strip().upper()
+
+
+def _dms(v):
+    """(deg, min, sec) -> decimal degrees, or None."""
+    try:
+        d, m, s = (float(x) for x in v)
+    except (TypeError, ValueError):
+        return None
+    return d + m / 60.0 + s / 3600.0
+
+
+def _gps_ifd(im):
+    """The GPS sub-IFD, or the legacy flat-dict equivalent on Pillow versions
+    without Exif.get_ifd (that arrived in 8.3.0). Tag 34853 in _getexif()'s
+    flat dict is the GPS IFD, with the same inner tag numbers."""
+    try:
+        return im.getexif().get_ifd(0x8825)
+    except Exception:
+        try:
+            return (im._getexif() or {}).get(34853) or {}
+        except Exception:
+            return {}
+
+
+def gps_coords(path):
+    """The G key's source: reopen the photo and parse its GPS IFD, or None.
+    Kept separate from build_info so the overlay costs nothing extra and the
+    key can re-read on demand."""
+    try:
+        with Image.open(path) as im:
+            return gps_decimal(_gps_ifd(im))
+    except Exception:
+        return None
+
+
 def build_info(path, size):
     """Overlay lines after the path: dimensions, size, camera, lens, f-stop,
-    shutter, ISO, exposure bias. Anything missing is simply left out."""
+    shutter, ISO, exposure bias, GPS. Anything missing is simply left out."""
     parts = [f'{size[0]}x{size[1]}']
     try:
         parts.append(human_size(os.path.getsize(path)))
     except OSError:
         pass
-    camera = focal = aperture = shutter = iso = bias = None
+    camera = focal = aperture = shutter = iso = bias = gps = None
     try:
         with Image.open(path) as im:
             exif = im.getexif()
@@ -540,9 +618,10 @@ def build_info(path, size):
             except Exception:
                 ifd = {}
             if not ifd:
-                # Older Pillow (Ubuntu 22.04 ships 9.0.1) may not reach the
-                # sub-IFD this way. _getexif() returns a flat dict that already
-                # merges it, and has worked on every Pillow version.
+                # Pillow < 8.3 lacks Exif.get_ifd. _getexif() returns a flat
+                # dict that already merges the sub-IFDs, and has worked on
+                # every Pillow version. (Ubuntu 22.04's 9.0.1 takes the fast
+                # path above.)
                 try:
                     ifd = im._getexif() or {}
                 except Exception:
@@ -576,12 +655,19 @@ def build_info(path, size):
             ev = num(ifd.get(37380) or exif.get(37380))
             if ev is not None and abs(ev) > 0.01:
                 bias = f'{ev:+g} EV'
+            # The GPS IFD holds the fix - via get_ifd, or the legacy flat dict
+            # on Pillow < 8.3, the same fallback every other field gets.
+            gps = gps_decimal(_gps_ifd(im))
     except Exception as exc:
         print(f'  exif read failed for {path}: {type(exc).__name__}: {exc}',
               file=sys.stderr)
     for v in (camera, focal, aperture, shutter, iso, bias):
         if v:
             parts.append(v)
+    # A bare marker, not the numbers: the overlay says a fix EXISTS, and the
+    # G key is what carries the coordinates anywhere.
+    if gps:
+        parts.append('GPS')
     return parts
 
 
@@ -662,6 +748,20 @@ def pick_font(path, size):
     return ImageFont.load_default()
 
 
+def parse_geometry(s):
+    """'WxH' -> (W, H), or None when it is not that shape (absent, or not two
+    positive integers). One parser for --shot and the windowed run, so a
+    malformed value is a clean error instead of a traceback."""
+    if not s or 'x' not in s.lower():
+        return None
+    ww, hh = s.lower().split('x', 1)
+    try:
+        w, h = int(ww), int(hh)
+    except ValueError:
+        return None
+    return (w, h) if w > 0 and h > 0 else None
+
+
 def overlay_font_size(px, screen_h):
     """Overlay font size in pixels: --text-size if given, else height/80. The
     1/80 came down from 1/40 on the 4K desktop, where 54 px of path and EXIF
@@ -669,12 +769,14 @@ def overlay_font_size(px, screen_h):
     return px if px else max(12, screen_h // 80)
 
 
-def compose(canvas, lines, font, pad, offsets, shadow_rgb):
+def compose(canvas, lines, font, pad, offsets, shadow_rgb, y0=None):
     """Draw every line several times in dark, then once in white: a drop shadow
-    that survives bright skies as well as dark foregrounds."""
+    that survives bright skies as well as dark foregrounds. y0 anchors the
+    first line (default: the top pad; the help panel passes its vertically
+    centred start)."""
     layer = Image.new('RGBA', canvas.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    y = pad
+    y = pad if y0 is None else y0
     step = font.size + 4
     for line in lines:
         for ox, oy in offsets:
@@ -682,6 +784,42 @@ def compose(canvas, lines, font, pad, offsets, shadow_rgb):
         d.text((pad, y), line, font=font, fill=(255, 255, 255, 255))
         y += step
     return Image.alpha_composite(canvas, layer)
+
+
+# The panel ? / H opens. The keys are the whole interface, so the screen says
+# so instead of pointing at a manual.
+# ASCII only: on a box with no TTF the fallback bitmap font (load_default)
+# cannot draw em-dashes, and the help panel is the one place non-ASCII text
+# enters the overlay.
+HELP_LINES = (
+    'Photo Slideshow - the available keys',
+    '',
+    'Space / Enter    play or pause',
+    'Left / Right     previous / next photo',
+    'S                next display',
+    "E                open the photo's folder (or copy the path)",
+    'F                fit (whole photo) / fill (cover the screen)',
+    "G                the photo's GPS fix, on the map (when it has one)",
+    'mouse            left next, right previous; clicking pauses and copies',
+    '? or H           this panel',
+    'Esc              quit',
+    '',
+    'photoshow: one file, system SDL2 + Pillow, no pip packages -',
+    'the Linux port of slideshow.exe / random.exe.',
+)
+
+
+def compose_help(canvas, lines, font, pad, offsets, target):
+    """The help panel: a dark band across the middle of the screen with the
+    key list on it, readable over any photo."""
+    step = font.size + 4
+    block = step * len(lines)
+    y0 = max(pad, (target[1] - block) // 2)
+    band = Image.new('RGBA', canvas.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(band)
+    d.rectangle([0, y0 - pad, target[0], y0 + block + pad], fill=(0, 0, 0, 205))
+    canvas = Image.alpha_composite(canvas, band)
+    return compose(canvas, lines, font, pad, offsets, (0, 0, 0, 215), y0=y0)
 
 
 def fit_size(photo_size, target):
@@ -711,9 +849,10 @@ def resample_for(src, dst):
 
 
 def render_frame(photo, path, index, total, info, paused, font, target, fill=False,
-                 root=None):
+                 root=None, help_on=False):
     """Place the photo inside `target` - letterboxed, or with `fill` cropped
-    centred to the screen aspect - on black, then overlay the text."""
+    centred to the screen aspect - on black, then overlay the text. Paused
+    adds its two lines to the top block; help_on overlays the help panel."""
     canvas = Image.new('RGBA', target, (0, 0, 0, 255))
     if photo is not None:
         if fill:
@@ -730,15 +869,18 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
             canvas.paste(photo.resize((nw, nh), resample_for(photo.size, (nw, nh))),
                          ((target[0] - nw) // 2, (target[1] - nh) // 2))
     lines = path_lines(path, root) + [f'{index + 1}/{total}'] + info
-    status = '[PAUSED]   E = open folder' if paused else ''
-    if status:
-        lines.append(status)
+    if paused:
+        lines.append('[PAUSED]')
+        lines.append('? = help')
     pad = max(8, font.size // 3)
     # The shadow is drawn by stamping the text a few pixels off-centre, so the
     # offsets have to follow the font size or small text looks smudged.
     k = max(1, font.size // 20)
     offsets = ((k, k), (-k, k), (k, -k), (-k, -k), (0, k + 1))
-    return compose(canvas, lines, font, pad, offsets, (0, 0, 0, 215))
+    canvas = compose(canvas, lines, font, pad, offsets, (0, 0, 0, 215))
+    if help_on:
+        canvas = compose_help(canvas, HELP_LINES, font, pad, offsets, target)
+    return canvas
 
 
 # ----------------------------------------------------------------------- main
@@ -765,6 +907,49 @@ def open_folder(path, use_clipboard):
     return 'copied path (no file manager)'
 
 
+def open_map(latlon, use_clipboard):
+    """The G key: show the photo's GPS fix. GPXSee is the map, and it
+    understands geo: URIs (RFC 5870) - 'geo:lat,lon' - which is what the
+    desktop is asked to open; GPXSee claims that scheme when installed.
+    When nothing claims the scheme, the homepage opens instead - the same
+    fallback the Windows viewers use. Without a desktop session the URI
+    goes to the clipboard, like E's."""
+    lat, lon = latlon
+    uri = f'geo:{lat:.6f},{lon:.6f}'
+    # Same gate as open_folder: a display session AND xdg-open, or the URI
+    # goes to the clipboard. (2026-12-15 audit: this used to check only
+    # xdg-open, so a console/ssh box got a silent no-op with a wrong message.)
+    has_display = os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')
+    opener = shutil.which('xdg-open') if has_display else None
+    if not has_display:
+        use_clipboard(uri)
+        print(f'  no display session: {uri} copied to clipboard')
+        return
+    if not opener:
+        use_clipboard(uri)
+        print(f'  no xdg-open: {uri} copied to clipboard')
+        return
+    # Does anything actually claim geo:? Ask the desktop's mime database.
+    target = uri
+    try:
+        handler = subprocess.run(['xdg-mime', 'query', 'default',
+                                  'x-scheme-handler/geo'],
+                                 capture_output=True, text=True,
+                                 timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        handler = ''
+    if not handler:
+        target = 'https://www.gpxsee.org/'
+    try:
+        subprocess.Popen([opener, target], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        print(f'  opening {target}'
+              + ('' if handler else '  (nothing claims geo: - homepage)'))
+    except OSError as exc:
+        print(f'  xdg-open failed: {exc}', file=sys.stderr)
+        use_clipboard(uri)
+
+
 def check_report(a, images, root):
     """--check: what this machine has, and what to fix. Run it on a new box
     before blaming the viewer for a black screen."""
@@ -772,8 +957,8 @@ def check_report(a, images, root):
     print(f'platform    {platform.system()} {platform.release()} {platform.machine()}')
     pv = tuple(int(x) for x in PIL.__version__.split('.')[:2] if x.isdigit())
     print(f'Pillow      {PIL.__version__}'
-          + ('' if pv >= (9, 1) else
-             '  (pre-9.1: EXIF read through _getexif instead of get_ifd, which is '
+          + ('' if pv >= (8, 3) else
+             '  (pre-8.3: no Exif.get_ifd - EXIF read through _getexif, which is '
              + ('present' if hasattr(Image.Exif, 'get_ifd') else 'absent') + ')'))
     print(f'HEIC/HEIF   ' + (f'yes, pillow-heif {getattr(pillow_heif, "__version__", "?")}'
                              if HAVE_HEIF else
@@ -821,7 +1006,9 @@ def main(argv=None):
     ap.add_argument('--random', action='store_true', help='shuffle instead of walking in order')
     ap.add_argument('--geometry', help='WxH for --shot or for a windowed run (default: display)')
     ap.add_argument('--shot', metavar='FILE', help='render one frame to FILE and exit')
-    ap.add_argument('--index', type=int, default=0, help='start at this position (with --shot)')
+    ap.add_argument('--index', type=int, default=None,
+                    help='start at this 0-based position (also works for a normal run, '
+                         'not just --shot)')
     ap.add_argument('--fill', dest='fill', action='store_true', default=False,
                     help='cover the whole screen, cropping the overflow centred, '
                          'like feh --bg-fill; costs 25%% of the height on a 4:3 '
@@ -833,6 +1020,9 @@ def main(argv=None):
     ap.add_argument('--text-size', type=int, metavar='PX',
                     help='overlay font size in pixels (default: screen height / 80, '
                          'so 27 on a 4K panel)')
+    ap.add_argument('--keys', action='store_true',
+                    help='with --shot: render the help panel (? / H on screen) '
+                         'instead of the normal frame')
     ap.add_argument('--list', action='store_true', help='print what would be shown, then exit')
     ap.add_argument('--verbose', action='store_true',
                     help='print each photo as it is shown (handy over ssh, no screen needed)')
@@ -840,8 +1030,15 @@ def main(argv=None):
                     help='report what this machine has (Pillow, HEIC, SDL2, displays), then exit')
     ap.add_argument('--start', metavar='SUBSTR', help='start at the first path containing SUBSTR')
     a = ap.parse_args(argv)
+    if a.keys and not a.shot:
+        ap.error('--keys only makes sense together with --shot')
+    if a.geometry and parse_geometry(a.geometry) is None:
+        ap.error(f'--geometry wants WIDTHxHEIGHT, got {a.geometry!r}')
 
     root = a.folder.rstrip('/\\')
+    if not root:
+        # rstrip ate the whole path: '/' or '\' alone is a real directory.
+        root = os.path.sep if os.path.isabs(a.folder) else '.'
     if not os.path.isdir(root):
         print(f'Directory not found: {root}', file=sys.stderr)
         return 1
@@ -875,18 +1072,15 @@ def main(argv=None):
             if a.start.lower() in p.lower():
                 start = i
                 break
-    pos = (a.index if a.index else start) % len(images)
+    pos = (a.index if a.index is not None else start) % len(images)
 
     if a.shot:
-        w, h = 1280, 720
-        if a.geometry and 'x' in a.geometry.lower():
-            ww, hh = a.geometry.lower().split('x', 1)
-            w, h = int(ww), int(hh)
+        w, h = parse_geometry(a.geometry) or (1280, 720)
         target = (w, h)
         photo, info = load_and_info(images[pos], max(w, h))
         font = pick_font(a.font, overlay_font_size(a.text_size, h))
         frame = render_frame(photo, images[pos], pos, len(images), info, True,
-                             font, target, a.fill, root)
+                             font, target, a.fill, root, a.keys)
         frame.convert('RGB').save(a.shot)
         print(f'wrote {a.shot} ({w}x{h}) showing {images[pos]}')
         return 0
@@ -896,12 +1090,9 @@ def main(argv=None):
     if not screens:
         print('SDL reports no displays', file=sys.stderr)
         return 1
-    windowed = bool(a.geometry and 'x' in a.geometry.lower())
-    if windowed:
-        ww, hh = a.geometry.lower().split('x', 1)
-        win_w, win_h = int(ww), int(hh)
-    else:
-        win_w = win_h = 0
+    geom = parse_geometry(a.geometry)       # validated above; None = fullscreen
+    windowed = geom is not None
+    win_w, win_h = geom if windowed else (0, 0)
     title = 'Photo Slideshow (random)' if a.random else 'Photo Slideshow'
     screen_idx = 0
     name, sx, sy, sw, sh, font = '', 0, 0, 0, 0, None
@@ -964,6 +1155,7 @@ def main(argv=None):
 
     is_playing = True
     fill_mode = a.fill
+    help_on = False
     last = time.monotonic()
     last_poke = 0.0
     poke_at = 0.0
@@ -1041,7 +1233,8 @@ def main(argv=None):
 
     def draw():
         frame = render_frame(photo, images[pos], pos, len(images), info,
-                             not is_playing, font, (sw, sh), fill_mode, root)
+                             not is_playing, font, (sw, sh), fill_mode, root,
+                             help_on)
         sdl.show(frame)
         sdl.title(f'{title} - {name} - {os.path.basename(images[pos])} '
                   f'({pos + 1}/{len(images)})')
@@ -1066,7 +1259,13 @@ def main(argv=None):
             if kind == 'quit':
                 running = False
             elif kind == 'key':
-                key = rest[0]
+                key, repeat = rest
+                # OS key-repeat: fine for stepping through photos, nonsense for
+                # toggles - holding ? or G would flicker the panel or fire the
+                # map handler a dozen times a second.
+                toggling = key in (115, 101, 102, 63, 104, 103)
+                if toggling and repeat:
+                    continue
                 if key == SDLK_ESCAPE:
                     running = False
                 elif key in (SDLK_SPACE, SDLK_RETURN):
@@ -1108,6 +1307,16 @@ def main(argv=None):
                                          'off - whole photo visible, letterboxed'),
                           flush=True)
                     draw()
+                elif key in (63, 104):                  # '?' or 'h' - help panel
+                    help_on = not help_on
+                    draw()
+                elif key in (103,):                     # 'g' - the photo's GPS fix
+                    latlon = gps_coords(images[pos])
+                    if latlon:
+                        open_map(latlon, sdl.clipboard)
+                    else:
+                        print('  no GPS data in %s'
+                              % os.path.basename(images[pos]), flush=True)
             elif kind == 'mouse':
                 btn = rest[0]
                 if btn not in (1, 3):                   # middle / extra buttons: ignore

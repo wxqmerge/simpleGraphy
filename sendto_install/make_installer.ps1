@@ -1,7 +1,8 @@
 # Builds install.exe from install.cs (next to this script) using Windows
 # PowerShell 5.1's built-in .NET Framework compiler, so the result runs on any
-# Windows without the .NET SDK. This folder is baked into the exe as a
-# fallback source path.
+# Windows without the .NET SDK. Nothing machine-specific is baked into the
+# exe any more (2026-12-15: the old build embedded this folder's absolute
+# path as a fallback source; install.cs no longer has that fallback).
 param([string]$OutFile)
 
 $ErrorActionPreference = 'Stop'
@@ -9,7 +10,6 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $OutFile) { $OutFile = Join-Path $root 'install.exe' }
 
 $cs = Get-Content -Raw -LiteralPath (Join-Path $root 'install.cs')
-$cs = $cs.Replace('__SRC_ROOT__', $root)
 
 $tmpCs = Join-Path $env:TEMP 'simpleGraphy_install_src.cs'
 Set-Content -LiteralPath $tmpCs -Value $cs -Encoding UTF8
@@ -32,6 +32,8 @@ $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.ex
 if (-not (Test-Path $ps51)) { $ps51 = 'powershell' }
 
 & $ps51 -NoProfile -ExecutionPolicy Bypass -File $runnerTmp
-if ($LASTEXITCODE -ne 0) { throw "install.exe build failed (exit $LASTEXITCODE)" }
+$buildExit = $LASTEXITCODE
+Remove-Item -LiteralPath $tmpCs, $runnerTmp -Force -ErrorAction SilentlyContinue
+if ($buildExit -ne 0) { throw "install.exe build failed (exit $buildExit)" }
 
 Write-Host "Built: $OutFile"

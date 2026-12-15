@@ -9,12 +9,12 @@ class Installer
         bool quiet = args.Length > 0 &&
             (args[0] == "--quiet" || args[0] == "/s" || args[0] == "-q");
 
+        // install.exe only ever runs from its own folder (that is where the
+        // .bat wrappers sit). The old fallback baked the build machine's
+        // absolute path into the binary - a tracked file in a public repo -
+        // and could only ever fire on that one machine, so it is gone
+        // (2026-12-15 audit).
         string src = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
-        if (!File.Exists(Path.Combine(src, "rename_dates.bat")))
-        {
-            string fallback = @"__SRC_ROOT__";
-            if (Directory.Exists(fallback)) src = fallback;
-        }
         if (!File.Exists(Path.Combine(src, "rename_dates.bat")))
         {
             Console.WriteLine("ERROR: Could not find the SendTo apps folder.");
@@ -136,17 +136,62 @@ class Installer
         {
             Array.Sort(zips);
             string zipPath = zips[zips.Length - 1];
+            if (zips.Length > 1)
+                Console.WriteLine("NOTE multiple exiftool*.zip found - using " +
+                    Path.GetFileName(zipPath) + " (alphabetically last; keep exactly one)");
 
-            // Replace outright. The launcher only works with the matching
-            // exiftool_files, and an old one would leave stale dlls and Perl
-            // modules mixed in with the new ones.
-            string old = Path.Combine(bin, "exiftool.exe");
-            if (File.Exists(old))
+            // Integrity first: the README documents the expected sha256, and
+            // a tampered zip is a real threat when the folder travels by USB
+            // (2026-12-15 audit). A sidecar named <zip>.sha256 beside it is
+            // checked when present; no sidecar means warn and continue.
+            bool trusted = true;
+            string sidecar = zipPath + ".sha256";
+            if (File.Exists(sidecar))
             {
-                Console.WriteLine("UPD  replacing the ExifTool already in bin");
-                RemoveExiftool(bin);
+                string expected = File.ReadAllText(sidecar).Trim();
+                int sp = expected.IndexOf(' ');          // tolerate "hash  filename"
+                if (sp > 0) expected = expected.Substring(0, sp).Trim();
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (var fs = File.OpenRead(zipPath))
+                {
+                    string actual = BitConverter.ToString(sha.ComputeHash(fs))
+                        .Replace("-", "").ToLowerInvariant();
+                    if (!string.Equals(actual, expected.Trim().ToLowerInvariant(),
+                                       StringComparison.OrdinalIgnoreCase))
+                    {
+                        Console.WriteLine("FAIL sha256 " + Path.GetFileName(zipPath) +
+                            " does not match " + Path.GetFileName(sidecar));
+                        Console.WriteLine("     expected " + expected);
+                        Console.WriteLine("     actual   " + actual);
+                        Console.WriteLine("     the zip is NOT unpacked - re-download it (README has the link)");
+                        fail++;
+                        trusted = false;
+                    }
+                    else
+                    {
+                        Console.WriteLine("OK   sha256 " + Path.GetFileName(zipPath) + " verified");
+                    }
+                }
             }
-            ok += ExtractExiftool(zipPath, bin, ref fail);
+            else
+            {
+                Console.WriteLine("NOTE no " + Path.GetFileName(sidecar) +
+                    " - zip hash NOT verified (see README for the expected hash)");
+            }
+
+            if (trusted)
+            {
+                // Replace outright. The launcher only works with the matching
+                // exiftool_files, and an old one would leave stale dlls and Perl
+                // modules mixed in with the new ones.
+                string old = Path.Combine(bin, "exiftool.exe");
+                if (File.Exists(old))
+                {
+                    Console.WriteLine("UPD  replacing the ExifTool already in bin");
+                    RemoveExiftool(bin);
+                }
+                ok += ExtractExiftool(zipPath, bin, ref fail);
+            }
         }
         else
         {
@@ -191,6 +236,19 @@ class Installer
                     else if (!name.StartsWith("exiftool_files/")) continue;
 
                     string dest = Path.Combine(bin, name.Replace('/', Path.DirectorySeparatorChar));
+                    // Zip-slip guard: the prefix filter above passes entries
+                    // like 'pkg/exiftool_files/../../evil.bat', and Path.Combine
+                    // resolves them above bin. A tampered zip travelling by USB
+                    // is the threat model (2026-12-15 audit).
+                    string fullBin = Path.GetFullPath(bin)
+                        .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    if (!Path.GetFullPath(dest).StartsWith(fullBin,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        Console.WriteLine("FAIL unsafe zip entry (escapes bin): " + e.FullName);
+                        fail++;
+                        continue;
+                    }
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
                     e.ExtractToFile(dest, true);
                     count++;

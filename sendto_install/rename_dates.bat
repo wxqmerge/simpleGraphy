@@ -81,7 +81,7 @@ if defined TARGET (
         goto end
     )
 ) else (
-    echo Renaming photos in: %CD%
+    echo Renaming photos in: "%CD%"
     powershell -ExecutionPolicy Bypass -File "%PS1%"
 )
 

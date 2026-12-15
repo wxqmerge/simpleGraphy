@@ -5,6 +5,7 @@ Tests breadcrumb links and prev/next arrows for all directory levels.
 Usage: python test_nav.py
 """
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -48,18 +49,28 @@ def check(label, actual, expected):
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 GALLERIES_ROOT = os.path.join(SCRIPT_DIR, 'galleries')
 
+if not os.path.isdir(GALLERIES_ROOT):
+    # A green run over an empty tree is worse than a red one: galleries/ is
+    # gitignored, so a fresh clone used to 'pass' with nothing tested.
+    print('galleries/ tree missing - run the generator first '
+          '(python generate_gallery.py galleries/ --slideshow --random)')
+    sys.exit(2)
+
 print(f'\n{YELLOW}Testing gallery navigation from: {GALLERIES_ROOT}{RESET}\n')
 
 
 # --- Helper: resolve relative paths to see where they actually go ---
 def resolve(base_path, link):
-    """Resolve a relative path from base_path."""
-    if not link or link.startswith('http'):
+    """Resolve a relative path from base_path. Kept in step with
+    test_quick.resolve and test_all_buttons.resolve_path (this copy used to
+    miss '#' links and backslash normalisation)."""
+    if not link or link.startswith('http') or link.startswith('#'):
         return link
     if link == './':
-        return base_path
-    resolved = os.path.normpath(os.path.join(base_path, link))
-    return resolved
+        return os.path.abspath(base_path)
+    # normpath handles platform separators; do NOT force backslashes (runs on Linux too)
+    norm_link = link.replace('\\', '/')
+    return os.path.normpath(os.path.join(base_path, norm_link))
 
 
 # ============================================================
@@ -165,7 +176,6 @@ for idx_path in index_files:
         content = f.read()
     
     # Extract breadcrumb nav line
-    import re
     match = re.search(r'class="breadcrumbs">(.*?)</nav>', content, re.DOTALL)
     if not match:
         print(f'  {RED}FAIL{RESET} {os.path.relpath(idx_path, GALLERIES_ROOT)} (no breadcrumbs found)')

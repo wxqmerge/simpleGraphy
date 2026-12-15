@@ -217,7 +217,9 @@ def test_folder_links(data):
         check(section, 'no folders (leaf dir)', True)
         return
 
-    for href in data['folder_links'][:10]:  # limit output
+    # Note: the per-page section checks only the first 10 folder links; the
+    # cross-page section below covers every link on every page.
+    for href in data['folder_links'][:10]:
         resolved = resolve_path(dirpath, href)
         # Hrefs may already end in index.html (current generator) or point at the dir
         has_index = os.path.isfile(resolved) or os.path.isfile(os.path.join(resolved, 'index.html'))
@@ -241,6 +243,13 @@ def test_slideshow_buttons(data):
 # ============================================================
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 GALLERIES_ROOT = os.path.join(SCRIPT_DIR, 'galleries')
+
+if not os.path.isdir(GALLERIES_ROOT):
+    # A green run over zero pages is worse than a red one: the tree is
+    # gitignored, so a fresh clone used to 'pass' with nothing tested.
+    print('galleries/ tree missing - run the generator first '
+          '(python generate_gallery.py galleries/ --slideshow --random)')
+    sys.exit(2)
 
 # Honor the documented --regenerate flag: rebuild pages before testing them
 if '--regenerate' in sys.argv:

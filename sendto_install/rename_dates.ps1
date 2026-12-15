@@ -30,6 +30,7 @@ param([string]$Target = "")
 $extPattern = '\.(jpg|jpeg|heic|cr2|arw|nef|raw|dng|srw|orf|pef|sr2|sr3|raf)$'
 $renamed = 0
 $skipped = 0
+$failed = 0
 
 # Resolve exiftool once: next to this script, then %USERPROFILE%\bin, then PATH.
 $script:exiftool = $null
@@ -100,14 +101,26 @@ function Process-File {
         return
     }
 
-    Rename-Item -LiteralPath $f.FullName -NewName $newName
-    Write-Host "Renamed: $($f.Name) -> $newName  (in $($f.DirectoryName))"
-    $script:renamed++
+    try {
+        Rename-Item -LiteralPath $f.FullName -NewName $newName -ErrorAction Stop
+        Write-Host "Renamed: $($f.Name) -> $newName  (in $($f.DirectoryName))"
+        $script:renamed++
+    } catch {
+        # A failed rename must not be counted as a success (2026-12-15 audit)
+        Write-Host "FAIL rename: $($f.Name) - $($_.Exception.Message)"
+        $script:failed++
+        return
+    }
 
     foreach ($sidecar in @('caption', 'xmp')) {
         $sidecarPath = Join-Path $f.DirectoryName "$($f.Name).$sidecar"
         if (Test-Path -LiteralPath $sidecarPath) {
-            Rename-Item -LiteralPath $sidecarPath -NewName "$newName.$sidecar"
+            try {
+                Rename-Item -LiteralPath $sidecarPath -NewName "$newName.$sidecar" -ErrorAction Stop
+            } catch {
+                Write-Host "WARN sidecar not renamed: $sidecarPath - $($_.Exception.Message)"
+                $script:failed++
+            }
         }
     }
 }
@@ -139,4 +152,6 @@ if ($Target -and (Test-Path -LiteralPath $Target -PathType Leaf)) {
     Process-Directory $dir
 }
 
-Write-Host "Done. Renamed: $renamed | Skipped: $skipped"
+Write-Host "Done. Renamed: $renamed | Skipped: $skipped | Failed: $failed"
+# A failed rename is not a successful run (2026-12-15 audit)
+if ($failed -gt 0) { exit 1 }

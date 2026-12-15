@@ -148,6 +148,11 @@ function Process-File {
                 Write-Host "SKIP (exists): $newName.$sidecar"
             } else {
                 Move-Item -LiteralPath $sidecarPath -Destination $sidecarTarget
+                if (-not $?) {
+                    # The photo moved but its sidecar did not - say so (2026-12-15 audit)
+                    Write-Host "FAIL (sidecar move): $sidecarPath"
+                    $script:failed++
+                }
             }
         }
     }

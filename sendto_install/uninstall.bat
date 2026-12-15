@@ -41,7 +41,7 @@ if /I "%~1"=="--help" goto help
 if /I "%~1"=="-y" ( set "ASK=" & shift & goto parse )
 if /I "%~1"=="--yes" ( set "ASK=" & shift & goto parse )
 if /I "%~1"=="-exiftool" ( set "GOEXIFTOOL=1" & shift & goto parse )
-echo Unknown option: %~1
+echo Unknown option: "%~1"
 echo Run "uninstall.bat -h" for usage.
 goto end
 

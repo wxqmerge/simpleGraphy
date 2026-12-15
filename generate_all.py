@@ -38,8 +38,9 @@ from pathlib import Path
 DEFAULT_BASE = '/var/www'
 DEFAULT_PATTERN = 'www_*'
 ENV_BASE = 'GALLERY_BASE'
+# The script's own directory is searched first (appended in find_script);
+# this list is the fallback for when it runs from somewhere else.
 SCRIPT_CANDIDATES = [
-    None,  # filled: dir of this script
     '/data/www/simpleGraphy/generate_gallery.py',
 ]
 # The bases worth naming in a hint when the configured one turns up empty.
@@ -151,15 +152,25 @@ def main():
     # invocation works: `generate_all.py --slideshow --random`. Unknown flags
     # still error below, so typos can't silently reach the generator.
     head = []
+    seen = set()
     j = 0
     while j < len(argv):
         a = argv[j]
         if a in GEN_BOOL_FLAGS:
+            # A repeated flag used to be silently deduped for bools and
+            # SILENTLY VALUE-DROPPED for value flags (the second occurrence's
+            # argument was consumed and thrown away). Now it is an error.
+            if a in seen:
+                sys.exit(f'duplicate flag {a} - pass it once')
+            seen.add(a)
             if a not in passthrough:
                 passthrough.append(a)
             j += 1
             continue
         if a in GEN_VALUE_FLAGS and j + 1 < len(argv):
+            if a in seen:
+                sys.exit(f'duplicate flag {a} - pass it once')
+            seen.add(a)
             if a not in passthrough:
                 passthrough.extend([a, argv[j + 1]])
             j += 2

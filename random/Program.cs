@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Text;
@@ -20,6 +21,27 @@ static class Program
     static PictureBox? pic;
     static Image? currentImage;
     static int screenIdx = 0;
+    static bool helpOn = false;
+    static double[]? gps = null;          // current photo's fix, for the G key
+
+    // The panel ? / H opens. The keys are the whole interface, so the screen
+    // says so instead of pointing at a manual. (No F line: the Windows
+    // viewers are fit-only by design.)
+    static readonly string[] HelpLines =
+    {
+        "Photo Slideshow — the available keys",
+        "",
+        "Space / Enter    play or pause",
+        "Left / Right     previous / next photo",
+        "S                next display",
+        "E                open in Explorer",
+        "G                the photo's GPS fix, on the map (when it has one)",
+        "mouse            left next, right previous; clicking pauses and copies",
+        "? or H           this panel",
+        "Esc              quit",
+        "",
+        "Windows viewer (.NET 10 WinForms) — the Linux port is photoshow.",
+    };
 
     [STAThread]
     static void Main(string[] args)
@@ -120,6 +142,16 @@ static class Program
                 case Keys.E:
                     OpenInExplorer();
                     break;
+                case Keys.H:
+                // VK 191 is the physical US '/' key; on other layouts '?'
+                // lives elsewhere, so H is the universal spelling.
+                case Keys.OemQuestion when e.Shift:
+                    helpOn = !helpOn;
+                    pic?.Invalidate();
+                    break;
+                case Keys.G:
+                    OpenMap();
+                    break;
             }
         };
 
@@ -152,43 +184,95 @@ static class Program
         }
 
         int index = order[pos];
-        string status = isPlaying ? "" : "[PAUSED]   E = open in Explorer";
-
-        var lines = new List<string>
-        {
-            $"{pos + 1}/{images.Count}",
-        };
+        // Same ordering photoshow settled on: the inside-out path first, then
+        // the counter, then the EXIF block.
+        var lines = new List<string>();
         lines.AddRange(PathLines(images[index]));
+        lines.Add($"{pos + 1}/{images.Count}");
         lines.AddRange(infoParts);
-        if (!string.IsNullOrEmpty(status))
-            lines.Add(status);
+        if (!isPlaying)
+        {
+            lines.Add("[PAUSED]");
+            lines.Add("? = help");
+        }
 
-        var font = new Font("Segoe UI", 12f);
-        int h = (int)font.Height;
-        int pad = 10;
+        // Typography carries the rules photoshow settled on: overlay font is
+        // screen height / 80 (12 minimum), padding is font/3, line step is
+        // font+4, and the shadow offsets follow the font size so small text
+        // stays clean. Everything here is in the paint coordinate space - the
+        // same space ch lives in - so the 1/80 ratio holds at any display
+        // scaling; only the Font constructor needs the DPI, because WinForms
+        // fonts are in points. (2026-12-15 audit: fontPx used to be converted
+        // to physical pixels first, which double-scaled step/pad/shadow on
+        // non-100% displays.)
+        float dpi = pic.DeviceDpi > 0 ? pic.DeviceDpi : 96f;
+        int fontPx = Math.Max(12, ch / 80);
+        using var font = new Font("Segoe UI", fontPx * 72f / dpi);
+        int step = fontPx + 4;
+        int pad = Math.Max(8, fontPx / 3);
 
         // White text over a dark drop shadow. The shadow is a handful of offset
         // copies, so a line stays readable crossing a bright sky as well as a
         // dark foreground.
-        var shadow = new SolidBrush(Color.FromArgb(215, 0, 0, 0));
-        var fg = new SolidBrush(Color.White);
-        int[][] offsets = { new[] { 2, 2 }, new[] { -2, 2 }, new[] { 2, -2 }, new[] { -2, -2 }, new[] { 0, 3 } };
+        using var shadow = new SolidBrush(Color.FromArgb(215, 0, 0, 0));
+        using var fg = new SolidBrush(Color.White);
+        int k = Math.Max(1, fontPx / 20);
+        int[][] offsets = { new[] { k, k }, new[] { -k, k }, new[] { k, -k }, new[] { -k, -k }, new[] { 0, k + 1 } };
         for (int i = 0; i < lines.Count; i++)
         {
-            float y = pad + i * h;
+            float y = pad + i * step;
             foreach (var o in offsets)
                 g.DrawString(lines[i], font, shadow, pad + o[0], y + o[1]);
             g.DrawString(lines[i], font, fg, pad, y);
         }
 
-        font.Dispose();
-        fg.Dispose();
-        shadow.Dispose();
+        if (helpOn)
+        {
+            // The help panel: a dark band across the middle of the screen
+            // with the key list on it, readable over any photo.
+            int block = step * HelpLines.Length;
+            int y0 = Math.Max(pad, (ch - block) / 2);
+            using var bandBrush = new SolidBrush(Color.FromArgb(205, 0, 0, 0));
+            g.FillRectangle(bandBrush, 0, y0 - pad, cw, block + 2 * pad);
+            for (int i = 0; i < HelpLines.Length; i++)
+            {
+                float y = y0 + i * step;
+                foreach (var o in offsets)
+                    g.DrawString(HelpLines[i], font, shadow, pad + o[0], y + o[1]);
+                g.DrawString(HelpLines[i], font, fg, pad, y);
+            }
+        }
+
     }
 
     static void ApplyScreen()
     {
         form!.Bounds = Screen.AllScreens[screenIdx % Screen.AllScreens.Length].Bounds;
+    }
+
+    // 'G' shows the current photo's GPS fix. GPXSee is the map, and it
+    // understands geo: URIs (RFC 5870); the OS routes geo: to GPXSee when
+    // it is installed. Without a handler, fall back to the gpxsee.org
+    // homepage so the key is never dead.
+    static void OpenMap()
+    {
+        if (gps == null) return;
+        isPlaying = false;
+        // Invariant culture: on a comma-decimal locale (de-DE etc.) the
+        // default formatting would emit 'geo:48,858093,2,...' - the decimal
+        // comma collides with the RFC 5870 coordinate separator.
+        string uri = $"geo:{gps[0].ToString("F6", CultureInfo.InvariantCulture)}," +
+                     $"{gps[1].ToString("F6", CultureInfo.InvariantCulture)}";
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+        }
+        catch
+        {
+            try { Process.Start(new ProcessStartInfo("https://www.gpxsee.org/") { UseShellExecute = true }); }
+            catch { }
+        }
+        pic?.Invalidate();
     }
 
     // 'E' opens Explorer with the current photo selected. The window is
@@ -222,7 +306,16 @@ static class Program
         try { subdirs = Directory.GetDirectories(dir); }
         catch (Exception ex) when (ex is UnauthorizedAccessException || ex is PathTooLongException || ex is IOException) { return; }
         foreach (var sd in subdirs)
+        {
+            // Junctions and symlinks point elsewhere - following one back up
+            // the tree (or to C:\) would loop enumeration forever.
+            try
+            {
+                if (File.GetAttributes(sd).HasFlag(FileAttributes.ReparsePoint)) continue;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException || ex is PathTooLongException || ex is IOException) { continue; }
             CollectImages(sd, exts, into);
+        }
     }
 
     static void Advance(int dir)
@@ -253,6 +346,7 @@ static class Program
             infoParts = new List<string> { $"Cannot load: {name}" };
             currentImage?.Dispose();
             currentImage = null;
+            gps = null;
         }
         pic?.Invalidate();
     }
@@ -272,6 +366,8 @@ static class Program
         string? aperture = null;
         string? iso = null;
         string? bias = null;
+        (double, double, double)? latDms = null, lonDms = null;
+        string? latRef = null, lonRef = null;
 
         foreach (var p in img.PropertyItems)
         {
@@ -308,6 +404,18 @@ static class Program
                     double? ev = ExifSignedRational(p);
                     if (ev.HasValue && Math.Abs(ev.Value) > 0.01) bias = $"{ev:+0.#;-0.#} EV";
                     break;
+                case 0x0001:              // GPSLatitudeRef: N or S
+                    latRef = DecodeString(p);
+                    break;
+                case 0x0002:              // GPSLatitude: deg, min, sec
+                    latDms = ExifRationalTriple(p);
+                    break;
+                case 0x0003:              // GPSLongitudeRef: E or W
+                    lonRef = DecodeString(p);
+                    break;
+                case 0x0004:              // GPSLongitude: deg, min, sec
+                    lonDms = ExifRationalTriple(p);
+                    break;
             }
         }
 
@@ -325,7 +433,49 @@ static class Program
         if (bias != null)
             parts.Add(bias);
 
+        // GPS: decimal degrees from the DMS rationals, kept for the G key.
+        // A 0,0 pair is a fix the camera never got, so it counts as no data
+        // — like every other missing tag, the marker is simply left out.
+        // The overlay shows a bare "GPS" marker, not the numbers.
+        gps = null;
+        double? lat = DmsToDecimal(latDms, latRef);
+        double? lon = DmsToDecimal(lonDms, lonRef);
+        if (lat.HasValue && lon.HasValue &&
+            !(Math.Abs(lat.Value) < 1e-7 && Math.Abs(lon.Value) < 1e-7))
+        {
+            gps = new[] { lat.Value, lon.Value };
+            parts.Add("GPS");
+        }
+
         return parts;
+    }
+
+    // GPS coordinates arrive as three rationals: deg, min, sec (type 5).
+    static (double, double, double)? ExifRationalTriple(PropertyItem p)
+    {
+        if (p.Type != 5) return null;      // siblings check the type; so do we
+        var v = p.Value;
+        if (v == null || v.Length < 24) return null;
+        double At(int off)
+        {
+            uint num = BitConverter.ToUInt32(v, off);
+            uint den = BitConverter.ToUInt32(v, off + 4);
+            return den != 0 ? num / (double)den : 0;
+        }
+        return (At(0), At(8), At(16));
+    }
+
+    static double? DmsToDecimal((double, double, double)? dms, string? reference)
+    {
+        if (dms == null) return null;
+        var (d, m, s) = dms.Value;
+        double v = d + m / 60.0 + s / 3600.0;
+        if (reference != null)
+        {
+            string r = reference.Trim().ToUpperInvariant();
+            if (r == "S" || r == "W") v = -v;
+        }
+        return v;
     }
 
     // EXIF rationals are two 32-bit integers: unsigned (type 5) for shutter and
@@ -441,6 +591,12 @@ static class Program
       "technologies", "technology", "optical", "imaging", "systems",
       "electronics", "industries", "camera" };
 
+    // Brands the overlay never prints: the model name already says the maker.
+    // Owner's decision 2026-12-15: 'Apple' + 'iPhone 14 Pro' prints 'iPhone
+    // 14 Pro'. (Mirror of photoshow's REDUNDANT_BRANDS — keep in sync.)
+    static readonly HashSet<string> RedundantBrands = new(StringComparer.Ordinal)
+    { "apple" };
+
     // Lower-case alphanumeric words of a string, punctuation as separators.
     static List<string> Words(string s)
     {
@@ -476,7 +632,8 @@ static class Program
         if (model.Length == 0) return CleanMake(make);
         var real = Words(make).Where(w => !MakeNoise.Contains(w)).ToList();
         var modelWords = new HashSet<string>(Words(model));
-        if (real.Count > 0 && real.All(w => modelWords.Contains(w))) return model;
+        if (real.Count > 0 && real.All(w => RedundantBrands.Contains(w) || modelWords.Contains(w)))
+            return model;
         return CleanMake(make) + " " + model;
     }
 

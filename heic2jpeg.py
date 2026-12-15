@@ -6,9 +6,12 @@ HEIC that reaches a gallery has to become a JPEG. This is the converter the
 generator's warning asks for ("convert with heic2jpeg and delete the source").
 
 It is deliberately careful: nothing is written unless --apply is given, an
-existing file is never overwritten, output is written to a .part file and only
-moved into place after it has been read back and checked, and sources are only
-removed after that same check.
+existing file is skipped rather than converted over, output is written to a
+.part file and only moved into place after it has been read back and checked,
+and sources are only removed or archived after that same check. One honest
+caveat: a file appearing at the target between the check and the move would
+be replaced - the window is milliseconds wide, and closing it fully would
+mean locking, which these trees do not need.
 
 HEIC decoding needs pillow-heif. Ubuntu 22.04's system libheif (1.12) rejects
 modern iPhone files ("Too many auxiliary image references" - they carry
@@ -43,7 +46,9 @@ try:
 except ImportError as exc:
     sys.exit(f"needs Pillow + pillow-heif (see this file's docstring): {exc}")
 
-# Hidden dirs (.thumbs, .lr, .git) and derived assets must never be scanned or fed back in.
+# Junk/derived dirs never scanned. Any OTHER dot-dir (.svn, .idea, ...) IS
+# walked, but derived asset names (LR_MARKERS) are skipped as files, so
+# nothing the generator owns gets fed back in.
 SKIP_DIRS = {'.thumbs', 'thumbs', '.lr', '.git', '.Trash', '.Trashes', '@eaDir'}
 LR_MARKERS = ('_LR.jpg', '_LR.jpeg', '_thumb.jpg', '_dir_thumb.jpg', '_video_thumb.jpg')
 HEIC_EXTS = {'.heic', '.heif', '.heics', '.heifs', '.hif'}
@@ -143,8 +148,13 @@ def verify_jpeg(path, want_size):
 
 
 def convert_one(job):
-    """Convert one HEIC to a sibling JPEG. Returns a manifest row dict."""
-    src, quality, apply_, delete, archive = job
+    """Convert one HEIC to a sibling JPEG. Returns a manifest row dict.
+
+    Source disposal (delete/archive) is NOT done here: it runs serially in
+    main() after the pool, because parallel workers racing for the same
+    archive name would check-then-move, and a POSIX move silently
+    overwrites (2026-12-15 audit)."""
+    src, quality, apply_ = job
     src = Path(src)
     dst = src.with_suffix('.jpg')
     row = {'src': str(src), 'dst': str(dst), 'bytes_in': src.stat().st_size,
@@ -179,19 +189,6 @@ def convert_one(job):
         row['bytes_out'] = dst.stat().st_size
         row['status'] = 'ok'
         row['note'] = f'{got[0]}x{got[1]} q{quality}'
-        if delete:
-            os.remove(src)
-            row['note'] += '; source deleted'
-        elif archive:
-            adir = Path(archive) / src.parent.name
-            adir.mkdir(parents=True, exist_ok=True)
-            dest = adir / src.name
-            n = 1
-            while dest.exists():
-                dest = adir / f'{src.stem}-{n}{src.suffix}'
-                n += 1
-            shutil.move(str(src), str(dest))
-            row['note'] += f'; source archived to {dest}'
     except Exception as exc:
         row['status'] = 'error'
         row['note'] = f'{type(exc).__name__}: {exc}'
@@ -275,7 +272,7 @@ def main():
         rename_into(p, '.jpg', 'JPEG content wearing a .heic name', False)
 
     todo = sources[:a.max] if a.max else sources
-    jobs = [(str(s), a.quality, apply_, a.delete_source, a.archive_source) for s in todo]
+    jobs = [(str(s), a.quality, apply_) for s in todo]
     started = time.time()
     counts = {}
     with ProcessPoolExecutor(max_workers=max(1, a.jobs)) as ex:
@@ -286,6 +283,34 @@ def main():
                 print(f"  {row['status']:<8} {row['src']}  {row['note']}")
             elif i % 25 == 0 or i == len(jobs):
                 print(f"  ... {i}/{len(jobs)} done, {time.time() - started:.0f}s elapsed")
+
+    # Source disposal, serially: two workers archiving into the same
+    # directory can pick the same free name, and on POSIX the move would
+    # silently overwrite the other's file. One thread, one at a time.
+    if apply_ and (a.delete_source or a.archive_source):
+        for row in rows:
+            if row['status'] != 'ok':
+                continue
+            src = Path(row['src'])
+            if not src.exists():
+                continue
+            try:
+                if a.delete_source:
+                    os.remove(src)
+                    row['note'] += '; source deleted'
+                else:
+                    adir = Path(a.archive_source) / src.parent.name
+                    adir.mkdir(parents=True, exist_ok=True)
+                    dest = adir / src.name
+                    n = 1
+                    while dest.exists():
+                        dest = adir / f'{src.stem}-{n}{src.suffix}'
+                        n += 1
+                    shutil.move(str(src), str(dest))
+                    row['note'] += f'; source archived to {dest}'
+            except OSError as exc:
+                row['note'] += f'; source disposal failed: {type(exc).__name__}: {exc}'
+                print(f"  ERROR     disposal failed for {src}: {exc}", file=sys.stderr)
 
     if a.csv:
         with open(a.csv, 'w', newline='') as fh:

@@ -82,7 +82,7 @@ if defined TARGET (
         goto end
     )
 ) else (
-    echo Organizing: %CD%
+    echo Organizing: "%CD%"
     powershell -ExecutionPolicy Bypass -File "%PS1%"
 )
 

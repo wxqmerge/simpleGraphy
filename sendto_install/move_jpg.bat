@@ -64,7 +64,7 @@ goto do_move
 :have_target
 if exist "%TARGET%\" set "DIR=%TARGET%"
 if not defined DIR (
-    echo ERROR: Not a folder: %TARGET%
+    echo ERROR: Not a folder: "%TARGET%"
     goto end
 )
 
@@ -82,13 +82,14 @@ if not exist "%DEST%\" mkdir "%DEST%"
 
 set "MOVED=0"
 set "SKIPPED=0"
+set "FAILED=0"
 
 for %%F in ("%DIR%\*.jpg" "%DIR%\*.jpeg" "%DIR%\*.JPG" "%DIR%\*.JPEG") do (
     if exist "%%F" call :try_move "%%F"
 )
 
 echo.
-echo Done. Moved: %MOVED%  Skipped: %SKIPPED%
+echo Done. Moved: %MOVED%  Skipped: %SKIPPED%  Failed: %FAILED%
 goto end
 
 :try_move
@@ -98,8 +99,13 @@ if exist "%DEST%\%NAME%" (
     set /a SKIPPED+=1
 ) else (
     move "%~1" "%DEST%\" >nul
-    echo Moved: "%NAME%"
-    set /a MOVED+=1
+    if errorlevel 1 (
+        echo FAIL move: "%NAME%"
+        set /a FAILED+=1
+    ) else (
+        echo Moved: "%NAME%"
+        set /a MOVED+=1
+    )
 )
 goto :eof
 

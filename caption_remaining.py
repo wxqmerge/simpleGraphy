@@ -1,6 +1,10 @@
 import os, sys, json, requests, time, base64
 
-album_dir = sys.argv[1] if len(sys.argv) > 1 else r"D:\simpleGraphy\galleries\Marmot_Buckhorn_Key_Exchange_72023"
+# 2026-12-15 audit: the old default was a personal album path under a stale
+# working directory - public repo, so the album directory is a required arg.
+if len(sys.argv) < 2:
+    sys.exit("usage: caption_remaining.py ALBUM_DIR   (a gallery album folder)")
+album_dir = sys.argv[1]
 lr_dir = os.path.join(album_dir, ".lr")
 api_url = "http://localhost:8080/v1/chat/completions"
 api_key = "sk-123"
@@ -9,7 +13,9 @@ prompt = "Describe this photo in 1-2 sentences. Focus on subjects, setting, and 
 
 headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
-# Get all image files, skip HEIC (llama-server cannot decode without ffprobe)
+# JPEG only, deliberately: the server decodes JPEG, not HEIC/HEIF (and the
+# LR fallback below is a JPEG either way). generate_captions.py's queue is a
+# broader status report - this script's scope is what the pipeline can send.
 all_images = [f for f in os.listdir(album_dir) if f.lower().endswith(('.jpg', '.jpeg'))]
 uncaptioned = []
 for img in sorted(all_images):
@@ -18,7 +24,7 @@ for img in sorted(all_images):
         uncaptioned.append(img)
 
 print(f"Processing {len(uncaptioned)} uncaptioned JPEG images...")
-print(f"Skipping HEIC files (ffprobe not available)")
+print(f"Non-JPEG files are skipped (the caption server decodes JPEG only)")
 
 
 def lr_name_for(basename):

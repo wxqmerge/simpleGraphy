@@ -86,6 +86,7 @@ else {
 
 $moved = 0
 $skipped = 0
+$failed = 0
 foreach ($f in $files) {
     $item = Get-Item -LiteralPath $f
     if ($item.DirectoryName -eq $dest) {
@@ -100,6 +101,12 @@ foreach ($f in $files) {
         continue
     }
     Move-Item -LiteralPath $f -Destination $dest
+    if (-not $?) {
+        # A failed move must not be counted as moved (2026-12-15 audit)
+        Write-Host "FAIL move: $($item.Name)"
+        $failed++
+        continue
+    }
     Write-Host "Moved: $($item.Name)"
     $moved++
     foreach ($ext in '.caption', '.xmp') {
@@ -112,11 +119,19 @@ foreach ($f in $files) {
             }
             else {
                 Move-Item -LiteralPath $src -Destination $sideTarget
-                Write-Host "Moved: $sideName"
+                if (-not $?) {
+                    Write-Host "FAIL sidecar move: $src"
+                    $failed++
+                }
+                else {
+                    Write-Host "Moved: $sideName"
+                }
             }
         }
     }
 }
 
 Write-Host ""
-Write-Host "Done. Moved: $moved  Skipped: $skipped  Folder: $dest"
+Write-Host "Done. Moved: $moved  Skipped: $skipped  Failed: $failed  Folder: $dest"
+# A failed move is not a successful run (2026-12-15 audit)
+if ($failed -gt 0) { exit 1 }

@@ -43,17 +43,19 @@ while IFS= read -r -d '' f; do
 
   if [ -e "$folder/$f" ]; then
     echo "SKIP: $f"
-    ((skipped++))
+    skipped=$((skipped+1))
     continue
   fi
 
-  mv -n "$f" "$folder/" && {
+  # -- guards against a filename that starts with a dash being read as an
+  # option; assignment-form counters stay status-0 when the value was 0.
+  mv -n -- "$f" "$folder/" && {
     echo "Moved: $f → $folder/"
-    ((moved++))
+    moved=$((moved+1))
 
     # Sidecars are named after the full filename: IMG_5848.jpg.caption
     for ext in caption xmp; do
-      [ -f "$f.$ext" ] && mv -n "$f.$ext" "$folder/"
+      [ -f "$f.$ext" ] && mv -n -- "$f.$ext" "$folder/"
     done
   }
 done < <(find . -maxdepth 1 \( "${findargs[@]}" \) -print0)

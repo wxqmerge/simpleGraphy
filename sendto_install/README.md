@@ -12,7 +12,12 @@ Double-click `install.exe`, or run it with `--quiet` to skip the "press a key"
 pause at the end.
 
 * exit `0` — everything installed
-* exit `2` — at least one line printed `MISS ...`, with the paths it searched
+* exit `2` — at least one `MISS` or `FAIL` line (a missing file, a failed
+  copy/unpack/delete, or an exiftool zip whose hash did not verify)
+
+Run it as your normal user, not as a different account's administrator:
+everything lands in *that* account's `%USERPROFILE%`, and installing from an
+elevated session of another user would silently target the wrong profile.
 
 ### Where things are put
 
@@ -46,12 +51,17 @@ Every `.bat` accepts `-h` / `-?` / `--help` for its own usage text, takes an
 optional folder argument, and works by drag-and-drop onto the `.bat` as well.
 The slideshow wrappers also take a slide interval in seconds.
 
-Both slideshows print the file path plus EXIF in the top-left corner — pixel
-size, file size, camera, focal length, aperture, shutter speed, ISO and exposure
-bias — as white text over a drop shadow, so it stays readable on bright skies as
-well as dark foregrounds. Missing tags are simply left out. Keys: `Space`
-play/pause, `Left`/`Right` step, `S` next screen, `E` open the current photo in
-Explorer with it selected, `Esc` quit.
+Both slideshows print the file path (inside-out: filename first, then each
+level up) plus the position counter and EXIF in the top-left corner — pixel
+size, file size, camera, focal length, aperture, shutter speed, ISO and
+exposure bias — as white text over a drop shadow, so it stays readable on
+bright skies as well as dark foregrounds. Missing tags are simply left out; a
+photo with a GPS fix ends the block with a bare `GPS` marker (the coordinates
+themselves are never drawn). Keys: `Space` play/pause, `Left`/`Right` step,
+`S` next screen, `E` open the current photo in Explorer with it selected,
+`G` the photo's GPS fix as a `geo:` URI (GPXSee when installed, the gpxsee.org
+homepage otherwise), `?` or `H` the help panel, `Esc` quit. Mouse: left/right
+click steps and copies the path; clicking pauses.
 
 ## Binaries
 
@@ -93,11 +103,19 @@ dotnet publish slideshow -c Release -r win-x64 --self-contained true `
 `exiftool.zip` is
 `https://sourceforge.net/projects/exiftool/files/exiftool-13.64_64.zip/download`
 — 11,217,963 bytes, sha256
-`72c29c44d1e860eebcaefa71692d979af9858fe9a6d7d791a5e7f1dac77804af`.
+`72c29c44d1e860eebcaefa71692d979af9858fe9a6d7d791a5e7f1dac77804af`. Keep
+**exactly one** `exiftool*.zip` beside `install.exe` — with several, the
+alphabetically last one wins.
 
-Those `.exe` and `.zip` files are gitignored; only `install.exe`, the scripts and
-this README are tracked. Keep the `.bat` files **CRLF** — `goto` labels stop
-firing reliably otherwise.
+The tracked `exiftool.zip.sha256` sidecar carries that hash: when it sits next
+to the zip, `install.exe` verifies the zip against it before unpacking and
+refuses a mismatch (a tampered zip travelling by USB is the threat model);
+without the sidecar it prints a note and continues. If you upgrade ExifTool,
+regenerate the sidecar: `Get-FileHash exiftool.zip -Algorithm SHA256`.
+
+Those `.exe` and `.zip` files are gitignored; only `install.exe`, the scripts,
+the sidecar and this README are tracked. Keep the `.bat` files **CRLF** —
+`goto` labels stop firing reliably otherwise.
 
 ## Uninstall
 

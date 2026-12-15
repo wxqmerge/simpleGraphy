@@ -60,22 +60,44 @@ Then run it:
 | S | next display |
 | E | open the photo's folder — `xdg-open`, or copy the path if there is no desktop |
 | F | switch between fit (the default: whole photo visible, black bars) and fill (cover, cropped centred) |
+| G | the photo's GPS fix on the map — opens `geo:lat,lon`, which GPXSee claims when installed |
+| ? / H | the available keys and a line about the program, on screen |
 | Esc | quit |
 | mouse left / right | next / previous; the path also goes to the clipboard |
 
-Middle and extra mouse buttons do nothing.
+Middle and extra mouse buttons do nothing. While paused, `[PAUSED]` and
+`? = help` end the top overlay block; `?` or `H` opens the full panel over the
+photo. A bare `GPS` marker joins the EXIF block whenever the photo carries a
+fix (0,0 counts as no fix) — the coordinates themselves are never drawn; `G`
+is what carries them to the map. `--shot FILE --keys` renders the help panel
+headlessly, like every other frame.
 
 Each photo is shown letterboxed on black with these lines over it, white text
 on a dark drop shadow, because a line that crosses a bright sky is unreadable
-any other way:
+any other way. The path goes inside-out — the filename first, because that is
+the part that distinguishes two photos, then each level up — then the counter,
+then one line per EXIF item:
 
 ```
+IMG_2642.jpg
+261102-Foothills_Trails-2/
+26_ramblers/
+galleries/
+www_sothh/
+/data/www
 7/120
-data/www/www_sothh/galleries/26_ramblers/261102-Foothills_Trails-2/IMG_2642.jpg
-4032x3024   3.1 MB   Apple iPhone 14 Pro   24mm (35mm equiv)   f/1.78   1/6623 s   ISO 80   -0.3 EV
+4032x3024
+3.1 MB
+iPhone 14 Pro
+24mm (35mm equiv)
+f/1.78
+1/6623 s
+ISO 80
+-0.3 EV
 ```
 
-(missing EXIF is simply left out)
+(missing EXIF is simply left out; the Windows viewers draw this same ordering
+in their own overlay)
 
 ## Options
 
@@ -88,7 +110,8 @@ data/www/www_sothh/galleries/26_ramblers/261102-Foothills_Trails-2/IMG_2642.jpg
 | `--check` | report what the machine has and exit |
 | `--verbose` | print each photo as it is shown (useful over ssh) |
 | `--shot FILE` | render one frame to FILE and exit (see below) |
-| `--index N` | which photo `--shot` should draw |
+| `--keys` | with `--shot`: render the help panel instead of the normal frame |
+| `--index N` | start at this 0-based photo (works for normal runs too, not just `--shot`) |
 | `--fit`, `--no-fill` | keep the whole photo visible, black bars where it does not match the screen — this is the default (F toggles it live) |
 | `--fill` | cover the screen, cropping the overflow centred, like `feh --bg-fill` |
 | `--font FILE` | TrueType file; defaults to DejaVu, then Liberation |
@@ -111,12 +134,15 @@ Started as `photoshow .` from inside the album, the `./` is dropped from the
 levels and the last line shows the real directory you are standing in rather
 than a bare `.`.
 
-Below the path comes the position in the playlist, then the EXIF line. The camera
+Below the path comes the position in the playlist, then one line per EXIF item. The camera
 is named once: legal tails in the maker string (`Corporation`, `Co., Ltd.`, `AG`,
 `GmbH`, `Kabushiki Kaisha`) are dropped, and if the maker's real word already
 appears in the model, only the model prints — `NIKON CORPORATION` + `NIKON D850`
 shows as `NIKON D850`, while `SONY` + `ILCE-7RM4` keeps both because the model
-does not name its maker. The font
+does not name its maker. Apple is the exception that never prints its brand:
+`Apple` + `iPhone 14 Pro` shows as `iPhone 14 Pro` (the model already says the
+maker). A photo with a GPS fix ends the block with a bare `GPS` marker — the
+coordinates themselves are never drawn; `G` is what carries them to the map. The font
 follows the screen height (default: height / 80) so the overlay stays a caption
 rather than competing with the photo; `--text-size` overrides it if a particular
 panel reads too small or too large.

@@ -9,13 +9,16 @@ Usage:
     python generate_gallery.py galleries/ --random --random-depth 2
 
 Arguments:
-    --root, -r          Root directory to scan (default: galleries)
-    --output-root, -o   Where to write index.html files (default: same as --root)
+    root                Directory to scan (default: galleries)
+    --output-root, -o   Where to write index.html files (default: same as root)
     --thumb-size, -t    Max thumbnail dimension in pixels (default: 400)
     --force, -f         Force rebuild all thumbnails even if they exist
     --slideshow         Enable sequential slideshow (embeds current-dir images)
     --random            Enable random slideshow (embeds recursive image pool)
-    --random-depth      Max recursion depth for random pool (default: unlimited)
+    --random-depth, -d  Max recursion depth for the pools (default: unlimited)
+    --apply-covers FILE Apply .folder_cover choices from FILE (one relative
+                        path per line, # comments allowed)
+    --auto-faces        Pick folder covers by face count (needs dlib)
 """
 
 import argparse
@@ -625,15 +628,15 @@ def get_exif_data(image_path):
             if hasattr(img, 'load_end'):
                 try:
                     img.load_end()
-                except:
+                except Exception:
                     pass
-            
+
             # Get EXIF tags
             exif_dict = None
             if hasattr(img, 'getexif'):
                 try:
                     exif_dict = img.getexif()
-                except:
+                except Exception:
                     pass
             
             if exif_dict:
@@ -823,18 +826,25 @@ def auto_select_covers(root_path):
     return 0
 
 
-def should_rebuild(source_path, thumb_path, force):
-    """Check if thumbnail needs to be rebuilt."""
+def should_rebuild(source_path, asset_path, force):
+    """Check if a derived asset needs to be rebuilt: missing, older than its
+    source, or forced."""
     if force:
         return True
-    
-    if not thumb_path.exists():
+
+    if not asset_path.exists():
         return True
-    
-    source_mtime = Path(source_path).stat().st_mtime
-    thumb_mtime = thumb_path.stat().st_mtime
-    
-    return source_mtime > thumb_mtime
+
+    try:
+        source_mtime = Path(source_path).stat().st_mtime
+        asset_mtime = asset_path.stat().st_mtime
+    except OSError:
+        # The source vanished between the directory scan and here (or the
+        # asset is unreadable): rebuilding is the safe answer - a failed
+        # rebuild is logged by the caller, an aborted run helps nobody.
+        return True
+
+    return source_mtime > asset_mtime
 
 
 def apply_orientation(img, orientation):
@@ -874,8 +884,11 @@ def generate_lr_image(source_path, lr_dir, lr_size_max=2000, force=False):
         
         # Create LR filename with collision-safe key + _LR suffix
         lr_path = lr_dir / lr_name_for(source_path.name)
-        
-        if not lr_path.exists() or force:
+
+        # Same rebuild rule as thumbnails (2026-12-15 audit: this used to be
+        # existence-only, so replacing a photo left a stale LR served forever
+        # unless --force was passed).
+        if should_rebuild(source_path, lr_path, force):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", category=Image.DecompressionBombWarning)
                 with Image.open(source_path) as img:
@@ -890,7 +903,7 @@ def generate_lr_image(source_path, lr_dir, lr_size_max=2000, force=False):
                                 orientation = exif_dict.get(274, 1)
                                 if orientation == 0:
                                     orientation = 1
-                    except:
+                    except Exception:
                         pass
                     
                     img = apply_orientation(img, orientation)
@@ -962,10 +975,11 @@ def generate_thumbnail(source_path, thumb_path, thumb_size):
                 # Apply orientation transformation
                 img = apply_orientation(img, orientation)
                 
-                # Skip extremely large images (panoramas > 100MP)
+                # Panoramas > 100MP are not skipped - the thumbnail is made
+                # from a downscaled copy so the page still renders (the old
+                # comment claimed a skip that never happened).
                 if img.width * img.height > 1000_000_000:
-                    print(f"    [SKIP] Very large image: {os.path.basename(source_path)} ({img.width}x{img.height})")
-                    # Still create a small thumbnail
+                    print(f"    [DOWNSCALE] Very large image: {os.path.basename(source_path)} ({img.width}x{img.height})")
                     img = img.resize((thumb_size, int(thumb_size * img.height / img.width)), Image.Resampling.LANCZOS)
                 
                 # Convert to RGB if necessary (for JPEG output)
@@ -1238,12 +1252,20 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
     total_images = len(images)
     total_folders = len(subdir_items)
     
+    # ONE recursive pool, built once. --slideshow --random used to call
+    # get_random_pool twice for the identical list and embed it twice per
+    # page (real cost on a 273k-image tree), and --random-depth was applied
+    # to the sequential pool only when --random happened to be passed too.
+    recursive_pool = []
+    if enable_slideshow or enable_random:
+        recursive_pool = get_random_pool(directory, output_dir, max_depth=random_depth)
+
     # Sequential slideshow: recursive pool (all images in order)
     if enable_slideshow:
         sequential_images = get_slideshow_images(directory, output_dir)
         subdirs_list = get_subdirectory_list(directory)
         # Use recursive pool for full traversal (same as random but sequential)
-        sequential_recursive_pool = get_random_pool(directory, output_dir, max_depth=random_depth) if enable_random else get_random_pool(directory, output_dir)
+        sequential_recursive_pool = recursive_pool
         sequential_recursive_json = embed_json(sequential_recursive_pool)
         # Embed directory tree for navigation (no AJAX needed)
         dir_tree = build_dir_tree(directory, output_dir, max_depth=random_depth)
@@ -1255,10 +1277,10 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         sequential_recursive_json = '[]'
         dir_tree = {'images': [], 'subdirs': []}
         dir_tree_json = '{"images":[],"subdirs":[]}'
-    
-    # Random slideshow pool: recursive from this directory
+
+    # Random slideshow pool: the same recursive pool, second consumer
     if enable_random:
-        random_pool = get_random_pool(directory, output_dir, max_depth=random_depth)
+        random_pool = recursive_pool
         random_json = embed_json(random_pool)
     else:
         random_pool = []
@@ -3159,6 +3181,11 @@ class TeeStream:
         self.original.flush()
         self.log_file.flush()
 
+    def __getattr__(self, name):
+        # Anything not defined here (isatty, encoding, ...) passes through to
+        # the real stream - libraries probe these on sys.stdout.
+        return getattr(self.original, name)
+
 
 def main():
     """Main entry point."""
@@ -3166,7 +3193,13 @@ def main():
     
     root_path = os.path.abspath(args.root)
     output_root = os.path.abspath(args.output_root or args.root)
-    
+
+    # Validate the root BEFORE opening the log: gallery.log is opened 'w' and
+    # truncates, and an invalid root must not wipe the previous run's log.
+    if not os.path.isdir(root_path):
+        print(f"Error: Root directory does not exist: {root_path}")
+        return 1
+
     # Set up logging to parent directory (default behavior)
     log_file = None
     try:
@@ -3177,12 +3210,7 @@ def main():
         sys.stderr = TeeStream(sys.stderr, log_file)
     except IOError as e:
         print(f"[WARN] Could not create log file at {log_path}: {e}")
-    
-    # Validate root directory
-    if not os.path.isdir(root_path):
-        print(f"Error: Root directory does not exist: {root_path}")
-        return 1
-    
+
     # Handle --apply-covers as standalone operation
     if args.apply_covers:
         return apply_covers(root_path, args.apply_covers)
@@ -3219,4 +3247,4 @@ def main():
 
 
 if __name__ == '__main__':
-    exit(main())
+    sys.exit(main())

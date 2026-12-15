@@ -1,12 +1,14 @@
 # simpleGraphy
 
-Python-based static HTML photo gallery generator.
+Python-based static HTML photo gallery generator, plus the viewers, converters
+and toolbox that go around it.
 
 ## Features
 
 - **Recursive directory browsing** - Navigate through nested photo folders
 - **Thumbnail generation** - Automatic thumbnail creation from source images
-- **Lightroom optimization** - Optional LR-enhanced image generation for high-contrast scenes
+- **Low-res lightbox copies** - Large images (h+w > 3000) and HEIF sources get a
+  ≤2000px LR sibling for fast lightbox viewing, rebuilt when the source changes
 - **Exif data display** - View camera settings in lightbox
 - **Slideshow modes**:
   - Sequential: Full recursive traversal with directory navigation
@@ -35,10 +37,12 @@ python generate_gallery.py galleries/ --force
 | `root` | Gallery root directory (default: galleries) |
 | `--slideshow` | Enable slideshow features |
 | `--random` | Enable random slideshow mode |
-| `--random-depth N` | Max recursion depth for random slideshow (default: unlimited) |
-| `--force` | Force rebuild of all thumbnails |
-| `--thumb-size N` | Thumbnail width in pixels (default: 400) |
+| `--random-depth N`, `-d` | Max recursion depth for the slideshow pools (default: unlimited) |
+| `--force`, `-f` | Force rebuild of all thumbnails |
+| `--thumb-size N`, `-t` | Thumbnail max dimension in pixels (default: 400) |
+| `--output-root DIR`, `-o` | Where to write index.html files (default: next to each source dir) |
 | `--apply-covers FILE` | Apply folder covers from a text file |
+| `--auto-faces` | Pick folder covers by face count (needs dlib) |
 
 ## Folder Covers
 
@@ -75,7 +79,7 @@ Apply multiple folder covers at once from a text file. Supports comments (`#`) a
 
 ## Cleanup
 
-Remove orphaned thumbnail, LR, and folder cover files:
+Remove orphaned thumbnail and LR files:
 
 ```bash
 python cleanup_gallery.py galleries/
@@ -83,7 +87,8 @@ python cleanup_gallery.py galleries/ --dry-run  # Preview only
 python cleanup_gallery.py galleries/ --all      # Remove all generated files
 ```
 
-Note: `--all` does NOT delete `.folder_cover` files (they are user configuration).
+`.folder_cover` files are user configuration and are **never** deleted by any
+mode - a broken one is reported as a warning so it can be fixed by hand.
 
 ## Structure
 
@@ -97,3 +102,21 @@ Each directory generates an `index.html` with:
 ## Supported Formats
 
 Images: `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.heic`, `.heif`
+(HEIF gets an automatic thumbnail; HEIC must be converted before serving -
+browsers cannot display it. See `heic2jpeg.py` below.)
+
+Videos: `.mp4`, `.webm`, `.m4v` (a `.mov` must be H.264-converted first)
+
+## The rest of the toolbox
+
+| Tool | What it is |
+|---|---|
+| `generate_all.py` / `cleanup_all.py` | Run the generator / cleanup over every `www_*` site dir (`--dry-run`, `--only/--exclude`, generator flags pass through) |
+| `heic2jpeg.py` | HEIC→JPEG converter: dry-run by default, `.part` + read-back verify, `--delete-source`/`--archive-source`, `--fix-ext` for lying extensions |
+| `photoshow/` | Linux fullscreen slideshow viewer (system libSDL2 + Pillow, no pip); `photoshow/README.md` |
+| `sendto_install/` | Windows SendTo toolbox (photo renamers + the two viewers); only ever updated by running its `install.exe` |
+| `slideshow/`, `random/` | The two .NET 10 WinForms Windows viewers (`photoshow` is the reference for features) |
+| `updateDCIM.sh` / `restoreDCIM.sh` | Cygwin: RAW + movies out of a DCIM tree, generated JPGs back in (both `--DRY_RUN` capable) |
+| `deploy_gallery.sh` | Generic nginx + certbot deployment template — the project's real gallery server runs Apache |
+| `generate_captions.py` / `caption_remaining.py` / `captions.md` | AI caption pipeline: `.caption` sidecars are the resume state; server config in `captions.md` |
+| `test_quick.py`, `test_nav.py`, `test_all_buttons.py` | Navigation regression checks over generated HTML (need a real generated tree; they fail loudly when it is missing) |

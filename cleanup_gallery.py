@@ -5,6 +5,11 @@ Gallery Cleanup - Removes orphaned thumbnail and LR files.
 Scans gallery directories and deletes .thumbs/ and .lr/ files that don't
 have corresponding source images (e.g., after deleting photos).
 
+.folder_cover files are USER CONFIG and are never deleted - a broken one
+is reported as a warning so it can be fixed by hand. (2026-12-15 audit:
+this tool used to delete covers with unparseable content, contradicting
+the never-auto-delete rule.)
+
 Usage:
     python cleanup_gallery.py galleries/
     python cleanup_gallery.py galleries/ --dry-run   # Preview only
@@ -13,6 +18,7 @@ Usage:
 
 import argparse
 import os
+import sys
 from pathlib import Path
 
 # Supported image/video extensions and excluded dirs (mirror generate_gallery.py)
@@ -30,6 +36,22 @@ def asset_key(basename):
     return p.stem + '_' + p.suffix.lower().lstrip('.')
 
 
+def _cover_target_ok(subdir, rel_path):
+    """True when a cover's relative path stays inside its directory - the same
+    containment generate_gallery.get_folder_cover enforces, so cleanup and the
+    generator can never disagree about what a cover points at."""
+    rel_path = rel_path.replace('\\', '/')
+    if not rel_path or os.path.isabs(rel_path):
+        return False
+    resolved = os.path.normpath(os.path.join(str(subdir), rel_path))
+    root = os.path.normpath(str(subdir))
+    if os.path.commonpath([root, os.path.dirname(resolved)]) != root:
+        return False
+    if not os.path.isfile(resolved):
+        return False
+    return Path(resolved).suffix.lower() in IMAGE_EXTENSIONS
+
+
 def resolve_cover(subdir):
     """Resolve a subdirectory's .folder_cover to an image path, or None."""
     cover_file = subdir / '.folder_cover'
@@ -37,15 +59,9 @@ def resolve_cover(subdir):
         rel_path = cover_file.read_text(encoding='utf-8', errors='replace').strip()
     except (IOError, OSError):
         return None
-    rel_path = rel_path.replace('\\', '/')
-    if not rel_path or os.path.isabs(rel_path):
+    if not _cover_target_ok(subdir, rel_path):
         return None
-    resolved = os.path.normpath(os.path.join(str(subdir), rel_path))
-    if not os.path.isfile(resolved):
-        return None
-    if Path(resolved).suffix.lower() not in IMAGE_EXTENSIONS:
-        return None
-    return resolved
+    return os.path.normpath(os.path.join(str(subdir), rel_path.replace('\\', '/')))
 
 
 def collect_expected(dirpath):
@@ -121,43 +137,27 @@ def cleanup_lr(lr_dir, expected):
     return deleted
 
 
-def cleanup_folder_covers(dirpath):
-    """Check if .folder_cover exists and points to a valid image.
-    
-    Returns a list of orphaned .folder_cover paths (0 or 1 per directory).
+def find_broken_covers(dirpath):
+    """Report .folder_cover files that point nowhere sensible.
+
+    Returns a list of BROKEN (0 or 1 per directory) - reported, never
+    deleted: a cover is user config, and the generator already falls
+    through to a default cover when one is broken. The lenient read
+    matches resolve_cover, so a cover is 'broken' for the same reason
+    here as anywhere else.
     """
     cover_file = dirpath / '.folder_cover'
     if not cover_file.is_file():
         return []
-    
+
     try:
-        rel_path = cover_file.read_text(encoding='utf-8').strip()
-    except UnicodeDecodeError:
-        # Genuinely invalid content - treat as broken cover
-        return [str(cover_file)]
+        rel_path = cover_file.read_text(encoding='utf-8', errors='replace').strip()
     except (IOError, OSError):
-        # Transient I/O failure is not evidence of orphanhood
+        # Transient I/O failure is not evidence of anything
         return []
-    
-    if not rel_path:
+
+    if not _cover_target_ok(dirpath, rel_path):
         return [str(cover_file)]
-    
-    # Reject absolute paths
-    if os.path.isabs(rel_path):
-        return [str(cover_file)]
-    
-    # Resolve against dirpath (covers may be written on Windows, read on Linux)
-    rel_path = rel_path.replace('\\', '/')
-    resolved = os.path.normpath(os.path.join(str(dirpath), rel_path))
-    
-    # Check if file exists and has valid extension
-    if not os.path.isfile(resolved):
-        return [str(cover_file)]
-    
-    ext = Path(resolved).suffix.lower()
-    if ext not in IMAGE_EXTENSIONS:
-        return [str(cover_file)]
-    
     return []
 
 
@@ -215,7 +215,7 @@ Examples:
     total_covers_found = 0
     total_thumbs_deleted = 0
     total_lr_deleted = 0
-    total_covers_deleted = 0
+    total_covers_broken = 0
     total_bytes_freed = 0
     
     print(f"Scanning: {root_path}")
@@ -226,10 +226,11 @@ Examples:
         current_path = Path(dirpath)
         rel_path = current_path.relative_to(root_path)
         
-        # Skip excluded directories
-        if any(part.startswith('.') for part in rel_path.parts):
+        # Skip hidden directories - but the root itself ('.' is not a
+        # directory NAME; skipping it left the root's own assets unprocessed)
+        if any(part.startswith('.') for part in rel_path.parts if part != '.'):
             continue
-        
+
         # Compute expected generated assets (None = scan failed, never delete)
         expected = collect_expected(current_path)
         if expected is None:
@@ -283,18 +284,16 @@ Examples:
                 total_lr_deleted += len(orphaned_lr)
                 total_bytes_freed += lr_sizes
         
-        # Check .folder_cover
+        # Check .folder_cover - user config: reported, never deleted
         cover_file = current_path / '.folder_cover'
         if cover_file.is_file():
             total_covers_found += 1
-            orphaned_covers = cleanup_folder_covers(current_path)
-            if orphaned_covers:
-                cover_paths = [str(Path(p).relative_to(root_path)) for p in orphaned_covers]
-                cover_sizes = sum(os.path.getsize(p) for p in orphaned_covers if Path(p).exists())
+            broken_covers = find_broken_covers(current_path)
+            if broken_covers:
+                cover_paths = [str(Path(p).relative_to(root_path)) for p in broken_covers]
                 print(f"\n{rel_path}/.folder_cover")
-                print(f"  {len(orphaned_covers)} orphaned cover(s): {cover_paths}")
-                total_covers_deleted += len(orphaned_covers)
-                total_bytes_freed += cover_sizes
+                print(f"  [WARN] broken cover, NOT deleted (user config - fix by hand): {cover_paths}")
+                total_covers_broken += len(broken_covers)
     
     # Summary before deletion
     print("\n" + "=" * 60)
@@ -302,7 +301,7 @@ Examples:
     print(f"  Source files found: {total_source_files}")
     print(f"  Thumbnails found: {total_thumbs_found} ({total_thumbs_deleted} orphaned)")
     print(f"  LR files found: {total_lr_found} ({total_lr_deleted} orphaned)")
-    print(f"  Folder covers found: {total_covers_found} ({total_covers_deleted} orphaned)")
+    print(f"  Folder covers found: {total_covers_found} ({total_covers_broken} broken, reported not deleted)")
     print(f"  Total size to free: {total_bytes_freed / 1024 / 1024:.2f} MB")
     
     if args.dry_run:
@@ -314,16 +313,15 @@ Examples:
     
     deleted_thumbs = 0
     deleted_lr = 0
-    deleted_covers = 0
     deleted_bytes = 0
     
     for dirpath, dirnames, filenames in os.walk(root_path):
         current_path = Path(dirpath)
         rel_path = current_path.relative_to(root_path)
         
-        if any(part.startswith('.') for part in rel_path.parts):
+        if any(part.startswith('.') for part in rel_path.parts if part != '.'):
             continue
-        
+
         expected = collect_expected(current_path)
         if expected is None:
             # Could not scan sources - delete nothing in this directory
@@ -353,20 +351,11 @@ Examples:
                 except OSError as e:
                     print(f"  [ERROR] Failed to delete {lr_path}: {e}")
         
-        # Delete orphaned .folder_cover files
-        for cover_path in cleanup_folder_covers(current_path):
-            try:
-                size = os.path.getsize(cover_path)
-                os.remove(cover_path)
-                deleted_covers += 1
-                deleted_bytes += size
-            except OSError as e:
-                print(f"  [ERROR] Failed to delete {cover_path}: {e}")
-    
+        # .folder_cover is never deleted here - see find_broken_covers.
+
     print("\nDone! Deleted:")
     print(f"  - {deleted_thumbs} thumbnail(s)")
     print(f"  - {deleted_lr} LR file(s)")
-    print(f"  - {deleted_covers} folder cover(s)")
     print(f"  - Freed {deleted_bytes / 1024 / 1024:.2f} MB")
     
     return 0
@@ -386,8 +375,10 @@ def cleanup_all(root_path, dry_run=False):
         current_path = Path(dirpath)
         rel_path = current_path.relative_to(root_path)
         
-        # Skip hidden directories (except .git which we don't touch)
-        if any(part.startswith('.') and part not in {'.git'} for part in rel_path.parts):
+        # Skip hidden directories (except .git which we don't touch; the root
+        # itself is '.' and is a directory to process, not one to skip)
+        if any(part.startswith('.') and part not in {'.git'}
+               for part in rel_path.parts if part != '.'):
             continue
         
         # Remove index.html files (only ones we generated, never hand-authored pages)
@@ -461,4 +452,4 @@ def cleanup_all(root_path, dry_run=False):
 
 
 if __name__ == '__main__':
-    exit(main())
+    sys.exit(main())
