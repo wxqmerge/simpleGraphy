@@ -147,7 +147,7 @@ static class Program
         {
             $"{index + 1}/{images.Count}",
         };
-        lines.AddRange(WrapPath(images[index]));
+        lines.AddRange(PathLines(images[index]));
         lines.AddRange(infoParts);
         if (!string.IsNullOrEmpty(status))
             lines.Add(status);
@@ -254,7 +254,8 @@ static class Program
         var fi = new FileInfo(path);
         parts.Add(HumanSize(fi.Length));
 
-        string? camera = null;
+        string? make = null;
+        string? model = null;
         string? focal = null;
         string? shutter = null;
         string? aperture = null;
@@ -266,10 +267,10 @@ static class Program
             switch (p.Id)
             {
                 case 0x010F:
-                    camera = DecodeString(p);
+                    make = DecodeString(p);
                     break;
                 case 0x0110:
-                    camera = camera != null ? camera + " " + DecodeString(p) : DecodeString(p);
+                    model = DecodeString(p);
                     break;
                 case 0xA22B:
                     if (p.Value != null && p.Value.Length >= 2)
@@ -299,6 +300,7 @@ static class Program
             }
         }
 
+        string? camera = CameraName(make, model);
         if (camera != null && camera.Trim().Length > 0)
             parts.Add(camera.Trim());
         if (focal != null)
@@ -401,46 +403,70 @@ static class Program
         return sb.ToString().Trim();
     }
 
-    static List<string> WrapPath(string path)
+    // The path from the inside out: the file, then its directory, then each
+    // level up to the drive root. The distinguishing part of a photo's name
+    // is at the END of the path, so that is the line worth having at the top,
+    // and the block stays the same height however deep the tree gets. (Port
+    // of photoshow's path_lines; Windows paths are absolute, so the start
+    // directory is already among the levels shown — no separate root line.)
+    static List<string> PathLines(string path)
     {
         var segs = path.Split(new[] { '\\', '/' }, StringSplitOptions.None);
-        int n = segs.Length;
-        if (n == 0) return new List<string> { path };
-
-        int[] dp = new int[n + 1];
-        int[] next = new int[n + 1];
-        dp[n] = 0;
-        for (int i = n - 1; i >= 0; i--)
-        {
-            dp[i] = int.MaxValue;
-            int len = 0;
-            for (int j = i; j < n; j++)
-            {
-                len = j == i ? segs[j].Length : len + 1 + segs[j].Length;
-                int lineMax = Math.Max(len, dp[j + 1]);
-                if (lineMax < dp[i])
-                {
-                    dp[i] = lineMax;
-                    next[i] = j;
-                }
-            }
-        }
-
-        var lines = new List<string>();
-        int start = 0;
-        while (start < n)
-        {
-            int j = next[start];
-            var sb = new StringBuilder();
-            for (int k = start; k <= j; k++)
-            {
-                if (k > start) sb.Append('/');
-                sb.Append(segs[k]);
-            }
-            lines.Add(sb.ToString());
-            start = j + 1;
-        }
+        var parts = segs.Where(s => s.Length > 0 && s != ".").ToList();
+        if (parts.Count == 0) return new List<string> { path };
+        var lines = new List<string> { parts[parts.Count - 1] };
+        for (int i = parts.Count - 2; i >= 0; i--)
+            lines.Add(parts[i] + "/");
         return lines;
+    }
+
+    // Camera named once, without its legal tail: 'NIKON CORPORATION' +
+    // 'NIKON D850' prints 'NIKON D850'. These words are dropped before the
+    // make is compared with the model. (Port of photoshow's MAKE_NOISE.)
+    static readonly HashSet<string> MakeNoise = new(StringComparer.Ordinal)
+    { "corporation", "corp", "company", "co", "inc", "limited", "ltd",
+      "ag", "gmbh", "kg", "kabushiki", "gaisha", "kisha", "group",
+      "kk", "sa", "srl", "spa", "pty", "ab", "as", "oy", "nv", "bv",
+      "technologies", "technology", "optical", "imaging", "systems",
+      "electronics", "industries", "camera" };
+
+    // Lower-case alphanumeric words of a string, punctuation as separators.
+    static List<string> Words(string s)
+    {
+        var outList = new List<string>();
+        var cur = new StringBuilder();
+        foreach (var ch in s.ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(ch)) cur.Append(ch);
+            else if (cur.Length > 0) { outList.Add(cur.ToString()); cur.Clear(); }
+        }
+        if (cur.Length > 0) outList.Add(cur.ToString());
+        return outList;
+    }
+
+    // The maker string without its legal tail: 'OLYMPUS CORPORATION' becomes
+    // 'OLYMPUS', 'Leica Camera AG' becomes 'Leica'.
+    static string CleanMake(string make)
+    {
+        var keep = make.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                       .Where(t => !MakeNoise.Contains(t.Trim(".,;()".ToCharArray()).ToLowerInvariant()));
+        string joined = string.Join(' ', keep).Trim();
+        return joined.Length > 0 ? joined : make.Trim();
+    }
+
+    // Say the brand once. If every real word of the maker already appears in
+    // the model, print the model alone; otherwise both stay, because
+    // 'SONY' + 'ILCE-7RM4' is not a repeat.
+    static string? CameraName(string? make, string? model)
+    {
+        make = (make ?? "").Trim();
+        model = (model ?? "").Trim();
+        if (make.Length == 0) return model.Length > 0 ? model : null;
+        if (model.Length == 0) return CleanMake(make);
+        var real = Words(make).Where(w => !MakeNoise.Contains(w)).ToList();
+        var modelWords = new HashSet<string>(Words(model));
+        if (real.Count > 0 && real.All(w => modelWords.Contains(w))) return model;
+        return CleanMake(make) + " " + model;
     }
 
     static string HumanSize(long bytes)
