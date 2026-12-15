@@ -9,12 +9,10 @@ called by the assistant, then saved as .caption files alongside each image.
 Usage:
     python generate_captions.py galleries/
     python generate_captions.py galleries/album_name/
-    python generate_captions.py galleries/ --status
     python generate_captions.py galleries/ --list
 
 Arguments:
     root              Directory to scan for images (default: galleries)
-    --status          Show captioning progress
     --list            List all images with their caption status
     --export          Export uncaptioned images to a text file for batch processing
 """
@@ -65,24 +63,12 @@ def write_caption(image_path, text):
         f.write(text)
 
 
-def save_captions_batch(caption_dict):
-    """Save a batch of captions. caption_dict: {image_path: caption_text}"""
-    saved = 0
-    for img_path, caption in caption_dict.items():
-        if caption:
-            write_caption(img_path, caption)
-            saved += 1
-    return saved
-
-
 def main():
     parser = argparse.ArgumentParser(
         description='Generate AI captions for photos in a gallery directory.'
     )
     parser.add_argument('root', nargs='?', default='galleries',
                         help='Root directory to scan (default: galleries)')
-    parser.add_argument('--status', action='store_true',
-                        help='Show captioning progress')
     parser.add_argument('--list', action='store_true',
                         help='List all images with caption status')
     parser.add_argument('--export', action='store_true',

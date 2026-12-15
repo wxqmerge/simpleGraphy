@@ -121,7 +121,6 @@ SDL_KEYDOWN = 0x300
 SDL_MOUSEBUTTONDOWN = 0x401
 SDLK_ESCAPE, SDLK_RETURN, SDLK_SPACE = 27, 13, 32
 SDLK_LEFT, SDLK_RIGHT = 0x40000000 | 80, 0x40000000 | 79
-SDLK_UP, SDLK_DOWN = 0x40000000 | 82, 0x40000000 | 81
 
 
 class SDL2:
@@ -321,11 +320,6 @@ class SDL2:
         n = min(struct.unpack_from('<I', raw, p + 4)[0], 16)
         fmts = list(struct.unpack_from('<%dI' % n, raw, p + 8)) if n else []
         return name, fmts
-
-    def renderer_name(self):
-        if not getattr(self, 'rnd', None):
-            return 'none'
-        return self.renderer_info()[0]
 
     def open(self, title, w, h, x=0, y=0, desktop=False):
         """Fullscreen-desktop window, or a plain window of that size when

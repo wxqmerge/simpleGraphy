@@ -133,9 +133,11 @@ def run_with_timeout(cmd, timeout):
         raise
 
 
-# generate_gallery.py flags accepted directly on generate_all.py (before --)
-GEN_BOOL_FLAGS = {'--slideshow', '--random', '--no-browse'}
-GEN_VALUE_FLAGS = {'--thumbs', '--lr-size', '--random-depth'}
+# generate_gallery.py flags accepted directly on generate_all.py (before --).
+# Only flags generate_gallery.py actually defines may be lifted: a name it does
+# not accept would be forwarded and exit the child with argparse error 2.
+GEN_BOOL_FLAGS = {'--slideshow', '--random', '--auto-faces'}
+GEN_VALUE_FLAGS = {'--thumb-size', '--random-depth'}
 
 
 def main():
@@ -168,9 +170,9 @@ def main():
 
     parser = argparse.ArgumentParser(
         description='Run generate_gallery.py over every www_* directory.',
-        epilog='Common generate_gallery.py flags (--slideshow --random --no-browse '
-               '--thumbs N --lr-size N --random-depth N) work directly; all others '
-               'go after -- (e.g. -- --some-flag)')
+        epilog='Common generate_gallery.py flags (--slideshow --random '
+               '--auto-faces --thumb-size N --random-depth N) work directly; all '
+               'others go after -- (e.g. -- --some-flag)')
     parser.add_argument('--base', default=os.environ.get(ENV_BASE, DEFAULT_BASE),
                         help=f'Base directory to scan (default: {DEFAULT_BASE}, '
                              f'or ${ENV_BASE})')
@@ -195,8 +197,8 @@ def main():
         # Don't silently forward typo'd flags meant for generate_gallery.py;
         # those must go after an explicit --
         parser.error(f"unrecognized arguments before '--': {' '.join(unknown)} "
-                     f"(known flags: --slideshow --random --no-browse --thumbs N "
-                     f"--lr-size N --random-depth N; other generate_gallery.py "
+                     f"(known flags: --slideshow --random --auto-faces "
+                     f"--thumb-size N --random-depth N; other generate_gallery.py "
                      f"flags belong after --)")
     if args.force:
         passthrough.append('--force')

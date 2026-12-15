@@ -76,7 +76,7 @@ while IFS= read -r directory; do
           echo "SKIP: $f"
         else
           run mv -n -- "$f" "$raw_target/"
-          moved=$((moved+1))
+          moved=$((moved+1))    # dry-run counts what it WOULD move; the summary says so
         fi
       fi
     done
@@ -88,7 +88,7 @@ while IFS= read -r directory; do
           echo "SKIP: $f"
         else
           run mv -n -- "$f" "$mov_target/"
-          moved=$((moved+1))
+          moved=$((moved+1))    # dry-run counts what it WOULD move; the summary says so
         fi
       fi
     done
@@ -102,4 +102,8 @@ else
   find . -mindepth 1 -depth -type d -exec rmdir {} \; 2>/dev/null || true
 fi
 
-echo "Done. Moved $moved file(s). RAWs -> $RAW, movies -> $MOV."
+if [ "$DRY_RUN" = "1" ]; then
+  echo "DRY-RUN: would move $moved file(s). RAWs -> $RAW, movies -> $MOV."
+else
+  echo "Done. Moved $moved file(s). RAWs -> $RAW, movies -> $MOV."
+fi

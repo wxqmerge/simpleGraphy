@@ -24,10 +24,8 @@ import html
 import json
 import warnings
 import sys
-from io import StringIO
 from pathlib import Path
-from datetime import datetime
-from PIL import Image, ExifTags
+from PIL import Image
 
 # Increase max image pixels to handle panoramas
 Image.MAX_IMAGE_PIXELS = 500_000_000
@@ -75,51 +73,6 @@ def format_size(size_bytes):
             return f"{size_bytes:.1f} {unit}"
         size_bytes /= 1024.0
     return f"{size_bytes:.1f} TB"
-
-
-def get_dir_size(dir_path):
-    """Get total size of all files in a directory (non-recursive)."""
-    total = 0
-    try:
-        for entry in os.scandir(dir_path):
-            if entry.is_file():
-                total += entry.stat().st_size
-    except (PermissionError, OSError):
-        pass
-    return total
-
-
-def get_recursive_dir_size(dir_path, excluded_dirs=None):
-    """Get total size of all files recursively."""
-    if excluded_dirs is None:
-        excluded_dirs = set()
-    total = 0
-    try:
-        for entry in os.scandir(dir_path):
-            if entry.is_file():
-                total += entry.stat().st_size
-            elif entry.is_dir() and entry.name not in excluded_dirs:
-                total += get_recursive_dir_size(entry.path, excluded_dirs)
-    except (PermissionError, OSError):
-        pass
-    return total
-
-
-def count_files_recursive(dir_path, pattern=None, excluded_dirs=None):
-    """Count files recursively matching optional pattern."""
-    if excluded_dirs is None:
-        excluded_dirs = set()
-    count = 0
-    try:
-        for entry in os.scandir(dir_path):
-            if entry.is_file():
-                if pattern is None or entry.name.endswith(pattern):
-                    count += 1
-            elif entry.is_dir() and entry.name not in excluded_dirs:
-                count += count_files_recursive(entry.path, pattern, excluded_dirs)
-    except (PermissionError, OSError):
-        pass
-    return count
 
 
 def parse_args():
@@ -314,7 +267,8 @@ def get_folder_cover(dirpath):
     """Read and validate .folder_cover file.
     
     Returns the resolved absolute path to the cover image, or None on any failure.
-    Only accepts relative paths. Validates the file exists and has a valid image extension.
+    Only accepts relative paths that stay inside dirpath. Validates the file exists
+    and has a valid image extension.
     """
     cover_file = os.path.join(dirpath, '.folder_cover')
     try:
@@ -335,6 +289,13 @@ def get_folder_cover(dirpath):
     
     # Resolve against dirpath
     resolved = os.path.normpath(os.path.join(dirpath, rel_path))
+    
+    # Containment: a '..' escape must never turn a cover into a pointer at
+    # something outside this directory's own tree.
+    base = os.path.normcase(os.path.abspath(dirpath))
+    full = os.path.normcase(os.path.abspath(resolved))
+    if not full.startswith(base + os.sep):
+        return None
     
     # Validate file exists
     if not os.path.isfile(resolved):
@@ -416,9 +377,9 @@ def get_slideshow_images(directory, output_dir):
                     lr_file = Path(output_dir) / '.lr' / lr_name_for(entry.name)
 
                     # Store paths relative to output_dir (galleries root)
-                    rel_full = os.path.relpath(entry.path, output_dir).replace(os.sep, '/')
+                    rel_full = rel_url(os.path.relpath(entry.path, output_dir).replace(os.sep, '/'))
                     if lr_file.exists():
-                        lightbox_src = os.path.relpath(lr_file, output_dir).replace(os.sep, '/')
+                        lightbox_src = rel_url(os.path.relpath(lr_file, output_dir).replace(os.sep, '/'))
                     else:
                         lightbox_src = rel_full
                     
@@ -550,9 +511,9 @@ def get_random_pool(root_dir, page_dir, max_depth=None):
                     lr_file = Path(page_dir) / rel_prefix.strip('/') / '.lr' / lr_name_for(entry.name)
 
                     # Store paths relative to page_dir so they resolve correctly from any page
-                    rel_full = os.path.relpath(entry.path, page_dir).replace(os.sep, '/')
+                    rel_full = rel_url(os.path.relpath(entry.path, page_dir).replace(os.sep, '/'))
                     if lr_file.exists():
-                        lightbox_src = os.path.relpath(lr_file, page_dir).replace(os.sep, '/')
+                        lightbox_src = rel_url(os.path.relpath(lr_file, page_dir).replace(os.sep, '/'))
                     else:
                         lightbox_src = rel_full
                     
@@ -606,9 +567,9 @@ def build_dir_tree(root_dir, page_dir, max_depth=None):
                     # LR images are generated under page_dir's mirrored .lr dirs
                     lr_file = Path(page_dir) / rel_prefix.strip('/') / '.lr' / lr_name_for(entry.name)
 
-                    rel_full = os.path.relpath(entry.path, page_dir).replace(os.sep, '/')
+                    rel_full = rel_url(os.path.relpath(entry.path, page_dir).replace(os.sep, '/'))
                     if lr_file.exists():
-                        lightbox_src = os.path.relpath(lr_file, page_dir).replace(os.sep, '/')
+                        lightbox_src = rel_url(os.path.relpath(lr_file, page_dir).replace(os.sep, '/'))
                     else:
                         lightbox_src = rel_full
                     
@@ -767,6 +728,23 @@ def embed_json(obj):
     containing '</script>' cannot terminate the script block.
     """
     return json.dumps(obj, separators=(',', ':')).replace('</', '<\\/')
+
+
+def rel_url(p):
+    """Neutralise URL schemes in generated relative paths.
+
+    A photo or folder literally named 'javascript:alert(1)' would otherwise
+    land in an href (folder-card onclick, lightbox download link) and the
+    browser would EXECUTE the name instead of navigating to the file. The
+    './' prefix keeps the relative target byte-identical from the filesystem's
+    point of view while making scheme parsing impossible. Paths that already
+    start with './', '../' or '/' are left alone."""
+    p = p.replace('\\', '/')
+    if not p or p.startswith(('./', '../', '/')):
+        return p
+    if ':' in p.split('/', 1)[0]:
+        return './' + p
+    return p
 
 
 def count_faces(image_path):
@@ -1051,7 +1029,7 @@ def build_breadcrumbs(directory, root_path):
     return breadcrumbs
 
 
-def generate_html(directory, output_dir, root_path, thumb_size, force=False, parent_path=None, random_depth=None, enable_slideshow=False, enable_random=False, browse_prev='', browse_next=''):
+def generate_html(directory, output_dir, root_path, thumb_size, force=False, random_depth=None, enable_slideshow=False, enable_random=False, browse_prev='', browse_next=''):
     """Generate index.html for a directory."""
     images = get_image_files(directory)
     subdirs = get_subdirectories(directory)
@@ -1077,7 +1055,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, par
         if len(heics) > 5:
             print(f"         ... and {len(heics) - 5} more")
     
-    dir_name = os.path.basename(directory.rstrip('/')) or 'Gallery'
     rel_path = os.path.relpath(directory, root_path).replace('\\', '/')
     gallery_root = html.escape(os.path.basename(os.path.dirname(root_path.rstrip('/'))) or 'Root')
     if rel_path == '.':
@@ -1111,7 +1088,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, par
             generate_thumbnail(img_path, thumb_path, thumb_size)
         
         rel_thumb = html.escape(f'.thumbs/{thumb_name}')
-        rel_full = html.escape(os.path.relpath(img_path, output_dir).replace(os.sep, '/'))
+        rel_full = html.escape(rel_url(os.path.relpath(img_path, output_dir).replace(os.sep, '/')))
         gallery_path = html.escape(os.path.relpath(img_path, root_path).replace(os.sep, '/'))
         safe_basename = html.escape(basename)
         
@@ -1204,7 +1181,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, par
         if not has_gallery_content(subdir):
             continue
         subdir_name = os.path.basename(subdir)
-        subdir_path = os.path.relpath(subdir, output_dir).replace(os.sep, '/') + '/index.html'
+        subdir_path = rel_url(os.path.relpath(subdir, output_dir).replace(os.sep, '/') + '/index.html')
         safe_subdir_name = html.escape(subdir_name)
         
         # Count photos and sub-albums recursively
@@ -1330,8 +1307,8 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, par
     browse_dir_nav_block = ''
     if browse_prev or browse_next:
         browse_dir_nav_block = '''// Browse mode sibling directory navigation
-        const browsePrevPath = ''' + json.dumps(browse_prev) + ''';
-        const browseNextPath = ''' + json.dumps(browse_next) + ''';
+        const browsePrevPath = ''' + embed_json(browse_prev) + ''';
+        const browseNextPath = ''' + embed_json(browse_next) + ''';
         
         document.addEventListener('DOMContentLoaded', function() {
             const prevBtn = document.getElementById('browse-dir-prev');
@@ -3081,7 +3058,8 @@ def apply_covers(root_path, covers_file):
     """Apply folder covers from a text file.
     
     Reads one relative path per line. For each line, splits into directory + filename,
-    validates the image exists, and writes a .folder_cover file.
+    validates the image exists inside the gallery root, and writes a .folder_cover file.
+    Lines that escape the root ('../' or absolute) are skipped.
     """
     if not os.path.isfile(covers_file):
         print(f"Error: Covers file not found: {covers_file}")
@@ -3110,6 +3088,16 @@ def apply_covers(root_path, covers_file):
             
             # Resolve cover directory
             cover_dir = os.path.normpath(os.path.join(root_path, dir_part)) if dir_part else root_path
+            
+            # Containment: every line must stay inside the gallery tree. Without
+            # this, a '../' escape (or an absolute path, which os.path.join
+            # happily replaces) would write a .folder_cover file anywhere on disk.
+            base = os.path.normcase(root_path)
+            inside = os.path.normcase(cover_dir)
+            if inside != base and not inside.startswith(base + os.sep):
+                skipped_invalid += 1
+                print(f"  [SKIP] Outside gallery root: {line}")
+                continue
             
             # Validate cover_dir exists
             if not os.path.isdir(cover_dir):
@@ -3211,13 +3199,9 @@ def main():
         print()
     
     # Walk directory tree and generate galleries
-    result = walk_and_generate(root_path, output_root, args.thumb_size, args.force, args.random_depth, args.slideshow, args.random)
-    
-    if isinstance(result, tuple):
-        total_pages, metrics = result
-    else:
-        total_pages = result
-        metrics = None
+    # walk_and_generate always returns (total_pages, metrics) and prints the
+    # metrics itself; only the page count is needed here.
+    total_pages, _ = walk_and_generate(root_path, output_root, args.thumb_size, args.force, args.random_depth, args.slideshow, args.random)
     
     if total_pages == 0:
         print("\nNo directories with images or subdirectories found.")

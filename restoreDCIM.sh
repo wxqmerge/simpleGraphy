@@ -74,8 +74,12 @@ while IFS= read -r f; do
       cp -p -- "$f" "$dest"   # -p keeps mtime so date-based tools see the original ModifyDate
       echo "copied: $rel"
     fi
-    copied=$((copied+1))
+    copied=$((copied+1))    # dry-run counts what it WOULD copy; the summary says so
   fi
 done < <(find . "${findargs[@]}")
 
-echo "Done. Copied $copied, skipped $skipped (existing) -> $DST"
+if [ "$DRY_RUN" = "1" ]; then
+  echo "DRY-RUN: would copy $copied, would skip $skipped (existing) -> $DST"
+else
+  echo "Done. Copied $copied, skipped $skipped (existing) -> $DST"
+fi

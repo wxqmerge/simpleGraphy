@@ -5,8 +5,7 @@ Tests every interactive element on each index.html:
   1. Breadcrumb links (root + intermediate levels) - where they resolve to
   2. Browse mode prev/next arrow buttons - href values
   3. Subdirectory links in gallery grid - href values
-  4. Image lightbox links (sample check)
-  5. Slideshow button presence and config
+  4. Slideshow button presence and config
 
 Usage: python test_all_buttons.py [--regenerate]
 
@@ -17,7 +16,6 @@ import sys
 import re
 import html
 import subprocess
-from pathlib import Path
 from collections import namedtuple
 
 # Colors
@@ -100,7 +98,6 @@ def parse_html(filepath):
         'browse_prev': '',
         'browse_next': '',
         'folder_links': [],
-        'image_links': [],
         'slideshow_exists': False,
         'slideshow_random_btn': False,
     }
@@ -143,10 +140,6 @@ def parse_html(filepath):
         if any(href.startswith(p) for p in ['.thumbs', '.lr', 'lightbox']):
             continue
         data['folder_links'].append(href)
-
-    # --- Image links ---
-    for m in re.finditer(r'class="gallery-item[^"]*"[^>]*>\s*<a\s+href="([^"]*)"', content):
-        data['image_links'].append(m.group(1))
 
     # --- Slideshow button --- (generator emits class="slideshow-btn", no id)
     data['slideshow_exists'] = 'class="slideshow-btn"' in content

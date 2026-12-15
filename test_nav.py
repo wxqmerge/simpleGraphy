@@ -6,11 +6,9 @@ Usage: python test_nav.py
 """
 import os
 import sys
-import html
-from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from generate_gallery import get_sibling_nav, EXCLUDED_DIRS, collect_dirs_with_images, build_breadcrumbs
+from generate_gallery import get_sibling_nav, collect_dirs_with_images, build_breadcrumbs
 
 
 # ============================================================
@@ -42,18 +40,6 @@ def check(label, actual, expected):
         print(f'  {RED}X{RESET} {label}')
         print(f'        Actual:   "{actual}"')
         print(f'        Expected: "{expected}"')
-
-
-def check_contains(label, actual, expected):
-    global passed, failed
-    status = GREEN + 'PASS' + RESET if expected in actual else RED + 'FAIL' + RESET
-    if expected in actual:
-        passed += 1
-    else:
-        failed += 1
-        print(f'  {RED}X{RESET} {label}')
-        print(f'        Actual:   "{actual}"')
-        print(f'        Expected to contain: "{expected}"')
 
 
 # ============================================================

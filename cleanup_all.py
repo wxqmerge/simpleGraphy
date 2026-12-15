@@ -206,13 +206,11 @@ def main():
     log(f'cleanup_all: {len(targets)} director'
         f'{"y" if len(targets) == 1 else "ies"} under {base} | script={script}')
 
+    # cleanup_gallery.py prints its own dry-run plan per directory when --dry-run
+    # is passed through, so nothing extra is needed here.
     for t in targets:
         if not t.is_dir():
             log(f'SKIP {t.name}: not a directory')
-
-    if args.dry_run:
-        # cleanup_gallery.py prints its own dry-run plan per directory below
-        pass
 
     results = []
     for t in targets:

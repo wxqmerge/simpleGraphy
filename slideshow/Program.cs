@@ -272,7 +272,7 @@ static class Program
                 case 0x0110:
                     model = DecodeString(p);
                     break;
-                case 0xA22B:
+                case 0xA405:              // FocalLengthIn35mmFilm (41989)
                     if (p.Value != null && p.Value.Length >= 2)
                         focal = $"{BitConverter.ToInt16(p.Value, 0)}mm (35mm equiv)";
                     break;
