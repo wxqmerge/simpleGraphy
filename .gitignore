@@ -240,3 +240,8 @@ _pan_test/
 /ramblers/*.JPG
 /ramblers/*.heic
 /ramblers/*.HEIC
+
+# Windows folder artifacts: shell thumbnail caches and folder view settings,
+# which turn up in any folder browsed on the workstation (e.g. 100MSDCF/)
+Thumbs.db
+desktop.ini
