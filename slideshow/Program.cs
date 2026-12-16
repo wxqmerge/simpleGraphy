@@ -133,9 +133,12 @@ static class Program
                     OpenInExplorer();
                     break;
                 case Keys.H:
-                // VK 191 is the physical US '/' key; on other layouts '?'
-                // lives elsewhere, so H is the universal spelling.
-                case Keys.OemQuestion when e.Shift:
+                // VK 191 is the physical US '/' key: shifted it is '?',
+                // unshifted '/', and BOTH open the panel (photoshow
+                // parity, 2026-12-15 - the Shift guard made '/' dead).
+                // On other layouts '?' lives elsewhere, so H is the
+                // universal spelling.
+                case Keys.OemQuestion:
                     helpOn = !helpOn;
                     pic?.Invalidate();
                     break;
