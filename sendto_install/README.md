@@ -59,8 +59,9 @@ bright skies as well as dark foregrounds. Missing tags are simply left out; a
 photo with a GPS fix ends the block with a bare `GPS` marker (the coordinates
 themselves are never drawn). Keys: `Space` play/pause, `Left`/`Right` step,
 `S` next screen, `E` open the current photo in Explorer with it selected,
-`G` the photo's GPS fix as a `geo:` URI (GPXSee when installed, an
-OpenStreetMap permalink of the spot otherwise), `?` or `H` the help panel, `Esc` quit. Mouse: left/right
+`G` pauses and shows the photo's GPS fix (GPXSee via `geo:` when installed;
+otherwise OpenStreetMap, which with a Chrome-family browser opens in one
+reused window that every later `G` re-navigates), `?` or `H` the help panel, `Esc` quit. Mouse: left/right
 click steps and copies the path; clicking pauses.
 
 ## Binaries

@@ -250,11 +250,34 @@ static class Program
         form!.Bounds = Screen.AllScreens[screenIdx % Screen.AllScreens.Length].Bounds;
     }
 
-    // 'G' shows the current photo's GPS fix. GPXSee is the map, and it
-    // understands geo: URIs (RFC 5870); the OS routes geo: to GPXSee when
-    // it is installed. Without a handler, fall back to an OpenStreetMap
-    // permalink of the exact spot (GPXSee ships no arm64-Linux binary, so
-    // the web map - not a download page - is the fallback everywhere).
+    // 'G' shows the current photo's GPS fix (and pauses the show). GPXSee
+    // is the map, and it understands geo: URIs (RFC 5870); the OS routes
+    // geo: to GPXSee when it is installed. Without a handler, fall back
+    // to an OpenStreetMap permalink of the exact spot (GPXSee ships no
+    // arm64-Linux binary, so the web map - not a download page - is the
+    // fallback everywhere). With a Chrome-family browser present the map
+    // opens as an --app window: relaunching the same file:// URL reuses
+    // AND re-navigates the one window (verified 2026-12-15), so repeated
+    // G presses move the pin instead of stacking tabs.
+    static string? AppBrowser()
+    {
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string lad = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        foreach (string c in new[]
+                 {
+                     Path.Combine(pf, @"Microsoft\Edge\Application\msedge.exe"),
+                     Path.Combine(pf86, @"Microsoft\Edge\Application\msedge.exe"),
+                     Path.Combine(pf, @"Google\Chrome\Application\chrome.exe"),
+                     Path.Combine(pf86, @"Google\Chrome\Application\chrome.exe"),
+                     Path.Combine(lad, @"Google\Chrome\Application\chrome.exe"),
+                     Path.Combine(pf, @"BraveSoftware\Brave-Browser\Application\brave.exe"),
+                     Path.Combine(lad, @"BraveSoftware\Brave-Browser\Application\brave.exe"),
+                 })
+            if (File.Exists(c)) return c;
+        return null;
+    }
+
     static void OpenMap()
     {
         if (gps == null) return;
@@ -272,7 +295,27 @@ static class Program
         {
             // mlat/mlon centers and pins; #map= sets the zoom.
             string osm = $"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=16/{lat}/{lon}";
-            try { Process.Start(new ProcessStartInfo(osm) { UseShellExecute = true }); }
+            try
+            {
+                string? browser = AppBrowser();
+                if (browser != null)
+                {
+                    // Fixed-path redirect page: the --app window is keyed
+                    // to THIS url, so every G reloads the same window onto
+                    // the new fix.
+                    string mapPath = Path.Combine(Path.GetTempPath(), "photoshow_map.html");
+                    File.WriteAllText(mapPath,
+                        "<!DOCTYPE html><html><head><title>photoshow GPS fix</title>"
+                        + $"<meta http-equiv=\"refresh\" content=\"0; url={osm}\">"
+                        + "</head><body>GPS fix: "
+                        + $"<a href=\"{osm}\">OpenStreetMap</a></body></html>");
+                    Process.Start(browser, "--app=" + new Uri(mapPath).AbsoluteUri);
+                }
+                else
+                {
+                    Process.Start(new ProcessStartInfo(osm) { UseShellExecute = true });
+                }
+            }
             catch { }
         }
         pic?.Invalidate();

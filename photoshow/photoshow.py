@@ -18,7 +18,7 @@ Keys
   S               next display
   E               open the photo's folder (xdg-open, else copy the path)
   F               fit (whole photo) / fill (cover the screen)
-  G               the photo's GPS fix: geo: URI for GPXSee, else a web map
+  G               pause, then GPS fix on the map (GPXSee via geo:, else web map)
   ? / H           the available keys, on screen
   Esc             quit
   mouse           left next, right previous; clicking also copies the path
@@ -50,6 +50,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 try:
@@ -811,7 +812,7 @@ HELP_LINES = (
     'S                next display',
     "E                open the photo's folder (or copy the path)",
     'F                fit (whole photo) / fill (cover the screen)',
-    "G                the photo's GPS fix, on the map (when it has one)",
+    "G                pauses, then the photo's GPS fix on the map (if it has one)",
     'mouse            left next, right previous; clicking pauses and copies',
     '? or H           this panel',
     'Esc              quit',
@@ -919,14 +920,45 @@ def open_folder(path, use_clipboard):
     return 'copied path (no file manager)'
 
 
+# Chrome-family browsers give each --app URL ONE window and, on relaunch,
+# reuse AND re-navigate it (verified on Edge/Chromium family 2026-12-15,
+# including from a site the window had navigated away to). So the map page
+# lives at a fixed path that bakes the current permalink and refreshes to
+# it: repeated G presses move the pin in the same window instead of
+# stacking tabs. Any browser can still claim geo: (GPXSee) or take a
+# plain xdg-open tab as before.
+APP_MAP_PATH = os.path.join(tempfile.gettempdir(), 'photoshow_map.html')
+APP_BROWSERS = ('brave-browser', 'brave', 'google-chrome',
+                'google-chrome-stable', 'chromium-browser', 'chromium',
+                'microsoft-edge', 'msedge')
+
+
+def app_map_uri(target, lat, lon):
+    """Bake the permalink into the fixed-path redirect page and return
+    its file:// URI, or None if the page cannot be written."""
+    html = ('<!DOCTYPE html><html><head><title>photoshow GPS fix</title>'
+            f'<meta http-equiv="refresh" content="0; url={target}">'
+            f'</head><body>GPS fix {lat:.6f}, {lon:.6f}: '
+            f'<a href="{target}">OpenStreetMap</a></body></html>')
+    try:
+        with open(APP_MAP_PATH, 'w', encoding='utf-8') as fh:
+            fh.write(html)
+    except OSError:
+        return None
+    path = os.path.abspath(APP_MAP_PATH).replace('\\', '/')
+    return ('file:///' + path) if path[1:2] == ':' else ('file://' + path)
+
+
 def open_map(latlon, use_clipboard):
-    """The G key: show the photo's GPS fix. GPXSee is the map, and it
-    understands geo: URIs (RFC 5870) - 'geo:lat,lon' - which is what the
-    desktop is asked to open; GPXSee claims that scheme when installed.
-    When nothing claims the scheme, an OpenStreetMap permalink of the exact
-    fix opens instead (GPXSee publishes no arm64-Linux binary, so the web
-    map - not a download page - is the useful fallback everywhere; same in
-    the Windows viewers). Without a desktop session the URI goes to the
+    """The G key (which pauses the show first): show the photo's GPS fix.
+    GPXSee is the map, and it understands geo: URIs (RFC 5870) -
+    'geo:lat,lon' - which is what the desktop is asked to open; GPXSee
+    claims that scheme when installed. When nothing claims the scheme an
+    OpenStreetMap permalink of the exact fix opens (GPXSee publishes no
+    arm64-Linux binary, so the web map - not a download page - is the
+    useful fallback everywhere; same in the Windows viewers) - as a
+    REUSED app window when a Chrome-family browser is available, a plain
+    tab otherwise. Without a desktop session the URI goes to the
     clipboard, like E's."""
     lat, lon = latlon
     uri = f'geo:{lat:.6f},{lon:.6f}'
@@ -958,6 +990,19 @@ def open_map(latlon, use_clipboard):
         # auto-preferred, because the geo: probe above comes first.
         target = (f'https://www.openstreetmap.org/?mlat={lat:.6f}'
                   f'&mlon={lon:.6f}#map=16/{lat:.6f}/{lon:.6f}')
+        browser = next((shutil.which(b) for b in APP_BROWSERS
+                        if shutil.which(b)), None)
+        file_uri = app_map_uri(target, lat, lon) if browser else None
+        if browser and file_uri:
+            try:
+                subprocess.Popen([browser, '--app=' + file_uri],
+                                 stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+                print(f'  opening map in the G window (reused on every G): '
+                      f'{target}')
+                return
+            except OSError:
+                pass                      # fall through to the tab route
     try:
         subprocess.Popen([opener, target], stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
@@ -1413,6 +1458,12 @@ def main(argv=None):
                 elif key in (103,):                     # 'g' - the photo's GPS fix
                     latlon = gps_coords(images[pos])
                     if latlon:
+                        # Stop on the photo whose fix was asked for - the
+                        # Windows viewers pause on G; match them. Space
+                        # resumes (and advances, like everywhere else).
+                        is_playing = False
+                        last = time.monotonic()
+                        draw()
                         open_map(latlon, sdl.clipboard)
                     else:
                         print('  no GPS data in %s'
