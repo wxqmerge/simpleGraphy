@@ -1112,8 +1112,9 @@ def main(argv=None):
     def open_on(idx, shown=True):
         """(Re)open the window on display `idx`; fullscreen unless --geometry.
         shown=False opens hidden, for the startup settling below."""
-        nonlocal screen_idx, name, sx, sy, sw, sh, font
+        nonlocal screen_idx, name, sx, sy, sw, sh, font, stubborn
         sdl.close_window()
+        stubborn = None                     # new window, new negotiation
         screen_idx = idx % len(screens)
         name, sx, sy, sw, sh = screens[screen_idx]
         if not windowed and (sw <= 0 or sh <= 0):
@@ -1180,6 +1181,7 @@ def main(argv=None):
     last = time.monotonic()
     last_poke = 0.0
     poke_at = 0.0
+    stubborn = None      # surface size that already survived one re-assert
 
     def fs_anomaly():
         """(odd, ow, oh, lost): the surface is not the held display geometry,
@@ -1368,15 +1370,17 @@ def main(argv=None):
                     if not windowed:
                         # Fullscreen-desktop: the surface must equal the
                         # output, so the display geometry is held - but
-                        # never follow the compositor's resize. Mutter
-                        # reconfigures a freshly mapped window to
-                        # panel+24px on every launch, and following that
+                        # never *follow* the compositor's resize straight
+                        # away. Mutter reconfigures a freshly mapped window
+                        # to panel+24px, and following that immediately
                         # redrew past the panel. The explicit fullscreen
-                        # request at window creation is the root fix;
-                        # the re-check below is the safety net that
-                        # keeps the window covering the panel - the
-                        # log-only experiment brought the border back,
-                        # so the mid-run toggle is load-bearing.
+                        # request at window creation is the root fix; the
+                        # re-check below re-asserts first, and only ADOPTS
+                        # a surface that survived a re-assert (a compositor
+                        # that will not be argued with, seen on a GNOME
+                        # panel box 2026-12-15). The mid-run toggle stays
+                        # load-bearing - the log-only experiment brought the
+                        # border back.
                         if fs_anomaly()[0]:
                             poke_at = time.monotonic() + 1.0
                         continue
@@ -1396,19 +1400,40 @@ def main(argv=None):
             now = time.monotonic()
             if not odd:
                 poke_at = 0.0                    # self-corrected; stay quiet
+                stubborn = None
             elif sdl._setfs and sdl.win and now - last_poke >= 2.0:
                 poke_at = 0.0
                 last_poke = now
-                if lost:
-                    sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
-                else:
-                    sdl._setfs(sdl.win, 0)
-                    sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
-                if a.verbose:
-                    print(f'  note: surface still {ow}x{oh} a second after '
-                          f'the resize; re-asserted fullscreen {sw}x{sh}',
+                if ow and oh and not lost and (ow, oh) == stubborn:
+                    # The same wrong surface survived a fullscreen re-assert:
+                    # this compositor is committed to it. (GNOME panel box,
+                    # 2026-12-15: mutter maps the 3840x2160 window to a
+                    # 3840x2184 surface and ignores every re-assert - the
+                    # older box honoured them. Fighting it left a permanent
+                    # 24px shift and a re-assert loop every 2 s.) Stop fighting: draw at the size that is
+                    # actually composited. The photo goes pixel-for-pixel;
+                    # the overflow hides itself off-panel instead of showing
+                    # as a black strip.
+                    print(f'  note: surface {ow}x{oh} survived the re-assert; '
+                          f'drawing at surface size instead of fighting it',
                           flush=True)
-                draw()            # resync the held frame
+                    stubborn = None
+                    sw, sh = ow, oh
+                    font = pick_font(a.font, overlay_font_size(a.text_size, sh))
+                    load_at(pos)                # decoded for the new height
+                    draw()
+                else:
+                    stubborn = (ow, oh) if ow and oh else None
+                    if lost:
+                        sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                    else:
+                        sdl._setfs(sdl.win, 0)
+                        sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                    if a.verbose:
+                        print(f'  note: surface still {ow}x{oh} a second after '
+                              f'the resize; re-asserted fullscreen {sw}x{sh}',
+                              flush=True)
+                    draw()            # resync the held frame
             else:
                 poke_at = now + 1.0               # cooling down; retry later
 

@@ -56,7 +56,11 @@ photo is already on its surface: the panel goes desktop → photo with no black
 window in between and no fullscreen re-assert flicker (the old startup blink —
 mutter resizes a just-mapped fullscreen window and re-asserting it flickers the
 whole screen; settling those birth pains behind a hidden window makes them
-invisible). The window still never follows a compositor resize.
+invisible). The window never follows a compositor resize — it re-asserts
+fullscreen first — but a wrong surface that **survives** a re-assert is adopted
+and drawn at, so a compositor that will not be argued with (seen with mutter:
+a permanent 3840x2184 surface for a 3840x2160 panel) still shows the photo
+pixel-for-pixel instead of leaving a 24px black strip.
 
 ## Keys and mouse
 
