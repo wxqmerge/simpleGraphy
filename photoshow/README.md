@@ -52,17 +52,19 @@ Then run it:
 ```
 
 On Wayland the window opens **hidden** and the first frame is committed
-**after** mapping (a surface committed while hidden can map into a window the
+**after** settling (a surface committed while hidden can map into a window the
 panel never shows). The sequence, probe-verified on a GNOME/mutter box where
 fullscreen surfaces come back panel+24px at every launch: re-request
 fullscreen while still hidden (off, pumped gap, on — back-to-back calls
-coalesce into a no-op and are what made the old code loop forever), map,
-commit the photo, then settle: if the compositor still switched the surface,
-up to two gapped off/on re-asserts follow — one visible jump, but the frame
-goes pixel-perfect and the log says so. Only a surface that survives both
-re-asserts is adopted and drawn at, so even an immovable compositor shows the
-photo without black strips. The window never *follows* a compositor resize;
-the mid-run guard re-checks until confirmed clean.
+coalesce into a no-op and are what made the old code loop forever), map, then
+settle **before the first photo**: a mapped window with no committed buffer is
+invisible, so if the compositor still switches the surface, up to two gapped
+off/on re-asserts repair it over bare desktop — no visible wrong phase, no
+jump over a photo — and the log says `surface exact after the re-assert`. Only
+a surface that survives both re-asserts is adopted and drawn at, so even an
+immovable compositor shows the photo without black strips. The window never
+*follows* a compositor resize; the mid-run guard re-checks until confirmed
+clean.
 
 ## Keys and mouse
 
