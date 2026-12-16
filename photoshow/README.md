@@ -51,16 +51,17 @@ Then run it:
 ./run_random.sh    /path/to/photos 5
 ```
 
-On Wayland the window opens **hidden** and is revealed the moment the first
-photo is already on its surface: the panel goes desktop → photo with no black
-window in between and no fullscreen re-assert flicker (the old startup blink —
-mutter resizes a just-mapped fullscreen window and re-asserting it flickers the
-whole screen; settling those birth pains behind a hidden window makes them
-invisible). The window never follows a compositor resize — it re-asserts
-fullscreen first — but a wrong surface that **survives** a re-assert is adopted
-and drawn at, so a compositor that will not be argued with (seen with mutter:
-a permanent 3840x2184 surface for a 3840x2160 panel) still shows the photo
-pixel-for-pixel instead of leaving a 24px black strip.
+On Wayland the window opens **hidden**. Before it is ever mapped, fullscreen
+is re-requested (off, event round-trip, on): mutter's panel+24px fullscreen
+quirk rides on a window's *first* fullscreen commit, so re-requesting it while
+nothing is on screen gets the window mapped at the exact panel size — no
+shift, no jump. The window is then revealed the moment the first photo is
+already on its surface: the panel goes desktop → photo with no black window in
+between and no re-assert flicker. Every later re-assert uses the same gapped
+toggle (back-to-back calls coalesce into a no-op); the window never *follows*
+a compositor resize, but a wrong surface that survives a proper re-assert is
+adopted and drawn at, so even a compositor that cannot be moved shows the
+photo pixel-for-pixel instead of leaving a black strip.
 
 ## Keys and mouse
 

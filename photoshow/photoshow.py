@@ -1191,17 +1191,45 @@ def main(argv=None):
         lost = wf2 is not None and not any('fullscreen' in f for f in wf2)
         return (lost or (ow, oh) not in ((0, 0), (sw, sh))), ow, oh, lost
 
+    def sdl_roundtrip(seconds):
+        """Pump the event queue for a moment so the two halves of an
+        off/on fullscreen re-request reach the compositor as two distinct
+        states. Back-to-back SDL_SetWindowFullscreen calls coalesce and the
+        compositor never reconfigures - that is why the viewer's old toggle
+        looped forever on the GNOME box while the probe's gapped one fixed
+        the surface in a single pass (2026-12-15). False = quit event."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            for kind, *rest in sdl.pump():
+                if kind == 'quit':
+                    return False
+            time.sleep(0.05)
+        return True
+
     # Mutter reconfigures a freshly mapped fullscreen window to
     # panel+24px on every launch (a 10 s sleep did not prevent it:
-    # this is the window's birth, not session settling). The explicit
-    # fullscreen request in open() is the root fix; this beat is the
-    # insurance - hold the first present, catch any oddity, toggle
-    # there, where correcting is free - and since 2026-12-15 the
-    # window is hidden during it, so even a correcting toggle is
-    # invisible. The in-flight guard below keeps toggling too: the
-    # log-only experiment brought the border back, so the mid-run
-    # toggle is load-bearing for coverage, jump and all.
+    # this is the window's birth, not session settling). The probe
+    # (2026-12-15) found the rule: the quirk rides on the toplevel's
+    # FIRST fullscreen commit, and a "off, round-trip, on" re-request
+    # while the window is still hidden gets it mapped at the exact
+    # panel size - no shift, no jump, ever. The beat below is still
+    # the catch-it-early insurance (hidden, so correcting is free) and
+    # the in-flight guard the mid-run safety net; both now use the
+    # gapped toggle, because the old back-to-back one coalesced into
+    # a no-op and looped forever.
     if not windowed and sdl.current_driver() == 'wayland':
+        if sdl._setfs and sdl.win and settle_hidden:
+            sdl._setfs(sdl.win, 0)
+            if not sdl_roundtrip(0.5):
+                sdl.close()
+                return 0
+            sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+            if not sdl_roundtrip(0.5):
+                sdl.close()
+                return 0
+            if a.verbose:
+                print('  note: pre-map fullscreen re-request done (the '
+                      'first-commit panel+24 quirk guard)', flush=True)
         settle_until = time.monotonic() + 2.0
         odd_since = 0.0
         while time.monotonic() < settle_until:
@@ -1220,7 +1248,13 @@ def main(argv=None):
                         sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
                     else:
                         sdl._setfs(sdl.win, 0)
+                        if not sdl_roundtrip(0.5):
+                            sdl.close()
+                            return 0
                         sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                        if not sdl_roundtrip(0.3):
+                            sdl.close()
+                            return 0
                     if a.verbose:
                         print(f'  note: surface {ow}x{oh} during the quiet '
                               f'beat; re-asserted fullscreen {sw}x{sh} '
@@ -1405,15 +1439,15 @@ def main(argv=None):
                 poke_at = 0.0
                 last_poke = now
                 if ow and oh and not lost and (ow, oh) == stubborn:
-                    # The same wrong surface survived a fullscreen re-assert:
-                    # this compositor is committed to it. (GNOME panel box,
-                    # 2026-12-15: mutter maps the 3840x2160 window to a
-                    # 3840x2184 surface and ignores every re-assert - the
-                    # older box honoured them. Fighting it left a permanent
-                    # 24px shift and a re-assert loop every 2 s.) Stop fighting: draw at the size that is
-                    # actually composited. The photo goes pixel-for-pixel;
-                    # the overflow hides itself off-panel instead of showing
-                    # as a black strip.
+                    # The same wrong surface survived a (gapped) fullscreen
+                    # re-assert: this compositor is committed to it. The
+                    # 2026-12-15 probe showed mutter DOES honour a toggle
+                    # when the halves have an event round-trip between
+                    # them, so reaching here means a compositor that even
+                    # that cannot move. Stop fighting: draw at the size
+                    # that is actually composited. The photo goes
+                    # pixel-for-pixel; the overflow hides itself off-panel
+                    # instead of showing as a black strip.
                     print(f'  note: surface {ow}x{oh} survived the re-assert; '
                           f'drawing at surface size instead of fighting it',
                           flush=True)
@@ -1427,8 +1461,18 @@ def main(argv=None):
                     if lost:
                         sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
                     else:
+                        # off, ROUND-TRIP, on - the gap is what makes
+                        # mutter actually reconfigure (back-to-back calls
+                        # coalesce into a no-op; probe-proven 2026-12-15).
+                        # The visible cost is the known jump - rare now,
+                        # because the pre-map re-request prevents the
+                        # shift in the first place.
                         sdl._setfs(sdl.win, 0)
+                        if not sdl_roundtrip(0.5):
+                            running = False
                         sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+                        if not sdl_roundtrip(0.3):
+                            running = False
                     if a.verbose:
                         print(f'  note: surface still {ow}x{oh} a second after '
                               f'the resize; re-asserted fullscreen {sw}x{sh}',
