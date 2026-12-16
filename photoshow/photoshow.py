@@ -1405,6 +1405,17 @@ def main(argv=None):
                 running = False
             elif kind == 'key':
                 key, repeat = rest
+                # What the driver's keymap says the key IS, not what it looks
+                # like: wayland SDL has been seen delivering the base keysym
+                # for shifted punctuation ('?' as '/'), and shift+letter can
+                # arrive either case depending on driver. Characters are
+                # therefore matched case-insensitively, and help accepts the
+                # plain '/' keycode next to '?' (2026-12-15, owner: '?' did
+                # nothing on a wayland panel box).
+                if 65 <= key <= 90:
+                    key += 32
+                if key == 47:                        # '/' - the shifted '?'
+                    key = 63
                 # OS key-repeat: fine for stepping through photos, nonsense for
                 # toggles - holding ? or G would flicker the panel or fire the
                 # map handler a dozen times a second.
@@ -1468,6 +1479,13 @@ def main(argv=None):
                     else:
                         print('  no GPS data in %s'
                               % os.path.basename(images[pos]), flush=True)
+                else:
+                    if a.verbose:
+                        # Not bound to anything - said out loud so a driver
+                        # that mangles a keycode is visible in the log instead
+                        # of looking like a dead key (2026-12-15).
+                        print(f'  note: key {key} (repeat {repeat}) is not '
+                              f'bound - ignored', flush=True)
             elif kind == 'mouse':
                 btn = rest[0]
                 if btn not in (1, 3):                   # middle / extra buttons: ignore
