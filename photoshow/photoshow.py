@@ -1287,29 +1287,24 @@ def main(argv=None):
         # The first present MUST come after the map: a wayland surface
         # committed while still hidden can be dropped entirely, leaving a
         # mapped window the panel never shows (probe C, 2026-12-15).
+        # So show first, then commit - desktop straight to photo.
         if sdl._show:
             sdl._show(sdl.win)
         else:                       # no SDL_ShowWindow: don't stay hidden
             open_on(0, shown=True)
             load_at(pos)
+    draw()
 
     if not windowed and sdl.current_driver() == 'wayland':
-        # mutter's panel+24px switch lands post-map. A mapped window with
-        # no committed buffer is invisible (the shell has nothing to
-        # draw), so settle in the gap between map and FIRST commit: the
-        # switch arrives and gets repaired while the panel still shows
-        # the desktop, and the first photo seen is already at final
-        # geometry - no visible wrong phase, no jump on top of a photo.
-        # Wait for the switch to arrive (odd stable 0.25 s) or the
-        # geometry to prove exact and stable (clean 0.9 s), or 2.5 s to
-        # expire; correct with gapped re-asserts (fullscreen_fix_round -
-        # the only re-request this mutter listens to, probe B); adopt a
-        # surface only if both rounds fail. A compositor that misbehaves
-        # only AFTER the first commit is still caught by the in-flight
-        # guard, which re-checks until confirmed clean.
-        settle_end = time.monotonic() + 2.5
+        # mutter's panel+24px switch lands post-map. It listens to the
+        # gapped re-request (probe B: the frame goes pixel-perfect), so
+        # settle now: wait for the birth reconfigure to arrive and be
+        # stable, correct with up to two gapped re-asserts (one visible
+        # jump - accepted behaviour since 2026-12-12, now with a fix
+        # that actually sticks and a log line that confirms it), and
+        # only then fall back to adopting the surface.
+        settle_end = time.monotonic() + 2.0
         clean_since = None
-        odd_since = None
         while time.monotonic() < settle_end:
             for kind, *rest in sdl.pump():
                 if kind == 'quit':
@@ -1317,16 +1312,11 @@ def main(argv=None):
                     return 0
             if fs_anomaly()[0]:
                 clean_since = None
-                if odd_since is None:
-                    odd_since = time.monotonic()
-                elif time.monotonic() - odd_since >= 0.25:
-                    break                   # compositor switched: fix now
             else:
-                odd_since = None
                 if clean_since is None:
                     clean_since = time.monotonic()
-                elif time.monotonic() - clean_since >= 0.9:
-                    break                   # exact and stable: present
+                elif time.monotonic() - clean_since >= 0.7:
+                    break                     # exact and stable: nothing due
             time.sleep(0.05)
         for attempt in (1, 2):
             odd, ow, oh, lost = fs_anomaly()
@@ -1337,12 +1327,12 @@ def main(argv=None):
                 break
             if a.verbose:
                 print(f'  note: surface {ow}x{oh} after mapping; gapped '
-                      f're-assert {attempt}/2 (before the first photo)',
-                      flush=True)
+                      f're-assert {attempt}/2 (the jump)', flush=True)
             if not fullscreen_fix_round():
                 sdl.close()
                 return 0
-            last_poke = time.monotonic()    # guard cooldown starts here
+            last_poke = time.monotonic()      # guard cooldown starts here
+            draw()                            # resync the held frame
         odd, ow, oh, lost = fs_anomaly()
         if odd and ow and oh and not lost:
             print(f'  note: surface {ow}x{oh} survived both gapped '
@@ -1350,13 +1340,13 @@ def main(argv=None):
                   f'fighting it', flush=True)
             sw, sh = ow, oh
             font = pick_font(a.font, overlay_font_size(a.text_size, sh))
-            load_at(pos)                    # decoded for the real size
+            load_at(pos)                      # decoded for the real size
+            draw()
         if a.verbose:
             ow, oh = sdl.output_size()
             print(f'  note: settled - surface {ow}x{oh}, held {sw}x{sh}'
                   + ('' if not fs_anomaly()[0] else ' (odd; guard armed)'),
                   flush=True)
-    draw()
 
     while running:
         for kind, *rest in sdl.pump():
