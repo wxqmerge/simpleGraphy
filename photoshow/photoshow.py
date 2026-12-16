@@ -1151,13 +1151,11 @@ def main(argv=None):
             print(f'  display: {name} {sw}x{sh} at {sx},{sy}{got}'
                   + ('  (windowed)' if windowed else ''))
 
-    # 2026-12-15: open HIDDEN and show only when the first photo is already
-    # on the surface. Mutter reconfigures a just-mapped fullscreen window to
-    # panel+24px, and re-asserting fullscreen (the off/on toggle below) is a
-    # compositor-level event: the whole screen flickers. Visible, that was the
-    # startup blink (the "one visible in-flight re-assert" of the old accepted
-    # sequence); hidden, it is free. The settling beat and the in-flight
-    # guard are unchanged - only what the panel is allowed to see moved.
+    # Wayland fullscreen opens hidden so the panel never sees a black
+    # window: it goes desktop -> photo at the first (post-map) present.
+    # mutter's birth quirk is corrected right after that by the settling
+    # below - one visible jump, and unlike the old code the fix is
+    # guaranteed and confirmed in the log (probes 2026-12-15).
     settle_hidden = (not windowed and sdl.current_driver() == 'wayland')
     open_on(0, shown=not settle_hidden)
     lw, lh, wflags = sdl.window_state()
@@ -1206,70 +1204,45 @@ def main(argv=None):
             time.sleep(0.05)
         return True
 
+    def fullscreen_fix_round():
+        """Fullscreen off/on with a real event round-trip between the
+        halves - the only re-request this mutter listens to (probe
+        2026-12-15, eye-verified: the frame goes pixel-perfect after
+        exactly this). False = quit event."""
+        if not (sdl._setfs and sdl.win):
+            return True
+        if fs_anomaly()[3]:                 # lost the fullscreen bit: just
+            sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)  # re-assert
+            return sdl_roundtrip(0.5)
+        sdl._setfs(sdl.win, 0)
+        if not sdl_roundtrip(0.7):
+            return False
+        sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+        return sdl_roundtrip(1.2)
+
     # Mutter reconfigures a freshly mapped fullscreen window to
-    # panel+24px on every launch (a 10 s sleep did not prevent it:
-    # this is the window's birth, not session settling). The probe
-    # (2026-12-15) found the rule: the quirk rides on the toplevel's
-    # FIRST fullscreen commit, and a "off, round-trip, on" re-request
-    # while the window is still hidden gets it mapped at the exact
-    # panel size - no shift, no jump, ever. The beat below is still
-    # the catch-it-early insurance (hidden, so correcting is free) and
-    # the in-flight guard the mid-run safety net; both now use the
-    # gapped toggle, because the old back-to-back one coalesced into
-    # a no-op and looped forever.
-    if not windowed and sdl.current_driver() == 'wayland':
-        if sdl._setfs and sdl.win and settle_hidden:
-            sdl._setfs(sdl.win, 0)
-            if not sdl_roundtrip(0.5):
-                sdl.close()
-                return 0
-            sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
-            if not sdl_roundtrip(0.5):
-                sdl.close()
-                return 0
-            if a.verbose:
-                print('  note: pre-map fullscreen re-request done (the '
-                      'first-commit panel+24 quirk guard)', flush=True)
-        settle_until = time.monotonic() + 2.0
-        odd_since = 0.0
-        while time.monotonic() < settle_until:
-            for kind, *rest in sdl.pump():
-                if kind == 'quit':
-                    sdl.close()
-                    return 0
-            now = time.monotonic()
-            odd, ow, oh, lost = fs_anomaly()
-            if odd and sdl._setfs and sdl.win:
-                if not odd_since:
-                    odd_since = now
-                elif now - odd_since >= 0.5 and now - last_poke >= 2.0:
-                    last_poke = now
-                    if lost:
-                        sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
-                    else:
-                        sdl._setfs(sdl.win, 0)
-                        if not sdl_roundtrip(0.5):
-                            sdl.close()
-                            return 0
-                        sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
-                        if not sdl_roundtrip(0.3):
-                            sdl.close()
-                            return 0
-                    if a.verbose:
-                        print(f'  note: surface {ow}x{oh} during the quiet '
-                              f'beat; re-asserted fullscreen {sw}x{sh} '
-                              f'before first present', flush=True)
-                    odd_since = 0.0
-            elif not odd:
-                odd_since = 0.0
-            time.sleep(0.05)
+    # panel+24px on every launch (a 10 s sleep never prevented it: this
+    # is the window's birth, not session settling). The probes
+    # (2026-12-15) pinned what this compositor listens to: a fullscreen
+    # off/on with a REAL EVENT ROUND-TRIP between the halves always
+    # restores the exact panel surface (back-to-back calls coalesce into
+    # a no-op - why the old guard looped forever), and a wayland surface
+    # that commits while still hidden can map into a window that is
+    # never seen at all (probe C). So: re-request fullscreen now, while
+    # still hidden and free, and never commit the first frame before the
+    # map. Anything the quirk still does after mapping is corrected by
+    # the settling block right after the first present.
+    if settle_hidden and sdl._setfs and sdl.win:
+        sdl._setfs(sdl.win, 0)
+        if not sdl_roundtrip(0.5):
+            sdl.close()
+            return 0
+        sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
+        if not sdl_roundtrip(0.5):
+            sdl.close()
+            return 0
         if a.verbose:
-            odd, ow, oh, _ = fs_anomaly()
-            surf = f'{ow}x{oh}' if (ow, oh) != (0, 0) else 'unknown'
-            print(f'  note: first present - surface {surf}, held '
-                  f'{sw}x{sh}' + ('' if not odd else
-                                  ' (odd; in-flight guard armed)'),
-                  flush=True)
+            print('  note: pre-map fullscreen re-request done', flush=True)
 
     photo = None
     info = []
@@ -1310,19 +1283,69 @@ def main(argv=None):
                   f'on {sw}x{sh}  {images[pos]}', flush=True)
 
     load_at(pos)
+    if settle_hidden:
+        # The first present MUST come after the map: a wayland surface
+        # committed while still hidden can be dropped entirely, leaving a
+        # mapped window the panel never shows (probe C, 2026-12-15).
+        # So show first, then commit - desktop straight to photo.
+        if sdl._show:
+            sdl._show(sdl.win)
+        else:                       # no SDL_ShowWindow: don't stay hidden
+            open_on(0, shown=True)
+            load_at(pos)
     draw()
 
-    if settle_hidden and sdl._show and not any(
-            'shown' in f for f in (wflags or [])):
-        # First frame is on the surface and the beat is done: reveal. The
-        # panel goes from the desktop straight to the photo - never to a
-        # black window, never through a flicker.
-        sdl._show(sdl.win)
+    if not windowed and sdl.current_driver() == 'wayland':
+        # mutter's panel+24px switch lands post-map. It listens to the
+        # gapped re-request (probe B: the frame goes pixel-perfect), so
+        # settle now: wait for the birth reconfigure to arrive and be
+        # stable, correct with up to two gapped re-asserts (one visible
+        # jump - accepted behaviour since 2026-12-12, now with a fix
+        # that actually sticks and a log line that confirms it), and
+        # only then fall back to adopting the surface.
+        settle_end = time.monotonic() + 2.0
+        clean_since = None
+        while time.monotonic() < settle_end:
+            for kind, *rest in sdl.pump():
+                if kind == 'quit':
+                    sdl.close()
+                    return 0
+            if fs_anomaly()[0]:
+                clean_since = None
+            else:
+                if clean_since is None:
+                    clean_since = time.monotonic()
+                elif time.monotonic() - clean_since >= 0.7:
+                    break                     # exact and stable: nothing due
+            time.sleep(0.05)
+        for attempt in (1, 2):
+            odd, ow, oh, lost = fs_anomaly()
+            if not odd:
+                if attempt > 1 and a.verbose:
+                    print('  note: surface exact after the re-assert',
+                          flush=True)
+                break
+            if a.verbose:
+                print(f'  note: surface {ow}x{oh} after mapping; gapped '
+                      f're-assert {attempt}/2 (the jump)', flush=True)
+            if not fullscreen_fix_round():
+                sdl.close()
+                return 0
+            last_poke = time.monotonic()      # guard cooldown starts here
+            draw()                            # resync the held frame
+        odd, ow, oh, lost = fs_anomaly()
+        if odd and ow and oh and not lost:
+            print(f'  note: surface {ow}x{oh} survived both gapped '
+                  f're-asserts; drawing at surface size instead of '
+                  f'fighting it', flush=True)
+            sw, sh = ow, oh
+            font = pick_font(a.font, overlay_font_size(a.text_size, sh))
+            load_at(pos)                      # decoded for the real size
+            draw()
         if a.verbose:
-            odd, ow, oh, _ = fs_anomaly()
-            surf = f'{ow}x{oh}' if (ow, oh) != (0, 0) else 'unknown'
-            print(f'  note: window revealed - surface {surf}, held '
-                  f'{sw}x{sh}' + ('' if not odd else ' (odd; guard armed)'),
+            ow, oh = sdl.output_size()
+            print(f'  note: settled - surface {ow}x{oh}, held {sw}x{sh}'
+                  + ('' if not fs_anomaly()[0] else ' (odd; guard armed)'),
                   flush=True)
 
     while running:
@@ -1433,11 +1456,16 @@ def main(argv=None):
             odd, ow, oh, lost = fs_anomaly()
             now = time.monotonic()
             if not odd:
-                poke_at = 0.0                    # self-corrected; stay quiet
+                if stubborn and a.verbose:
+                    print(f'  note: surface back at {sw}x{sh} - re-assert '
+                          f'confirmed', flush=True)
+                poke_at = 0.0
                 stubborn = None
             elif sdl._setfs and sdl.win and now - last_poke >= 2.0:
-                poke_at = 0.0
                 last_poke = now
+                # stay armed after acting: the guard must CONFIRM the fix
+                # (or adopt), never rely on another window event arriving.
+                poke_at = now + 1.5
                 if ow and oh and not lost and (ow, oh) == stubborn:
                     # The same wrong surface survived a (gapped) fullscreen
                     # re-assert: this compositor is committed to it. The
@@ -1461,17 +1489,11 @@ def main(argv=None):
                     if lost:
                         sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
                     else:
-                        # off, ROUND-TRIP, on - the gap is what makes
-                        # mutter actually reconfigure (back-to-back calls
-                        # coalesce into a no-op; probe-proven 2026-12-15).
-                        # The visible cost is the known jump - rare now,
-                        # because the pre-map re-request prevents the
-                        # shift in the first place.
-                        sdl._setfs(sdl.win, 0)
-                        if not sdl_roundtrip(0.5):
-                            running = False
-                        sdl._setfs(sdl.win, SDL_WINDOW_FULLSCREEN_DESKTOP)
-                        if not sdl_roundtrip(0.3):
+                        # off, ROUND-TRIP, on - the gapped toggle is the
+                        # only re-request this mutter listens to (probe
+                        # B, 2026-12-15, eye-verified). The visible cost
+                        # is the known jump.
+                        if not fullscreen_fix_round():
                             running = False
                     if a.verbose:
                         print(f'  note: surface still {ow}x{oh} a second after '

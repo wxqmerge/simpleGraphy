@@ -51,17 +51,18 @@ Then run it:
 ./run_random.sh    /path/to/photos 5
 ```
 
-On Wayland the window opens **hidden**. Before it is ever mapped, fullscreen
-is re-requested (off, event round-trip, on): mutter's panel+24px fullscreen
-quirk rides on a window's *first* fullscreen commit, so re-requesting it while
-nothing is on screen gets the window mapped at the exact panel size — no
-shift, no jump. The window is then revealed the moment the first photo is
-already on its surface: the panel goes desktop → photo with no black window in
-between and no re-assert flicker. Every later re-assert uses the same gapped
-toggle (back-to-back calls coalesce into a no-op); the window never *follows*
-a compositor resize, but a wrong surface that survives a proper re-assert is
-adopted and drawn at, so even a compositor that cannot be moved shows the
-photo pixel-for-pixel instead of leaving a black strip.
+On Wayland the window opens **hidden** and the first frame is committed
+**after** mapping (a surface committed while hidden can map into a window the
+panel never shows). The sequence, probe-verified on a GNOME/mutter box where
+fullscreen surfaces come back panel+24px at every launch: re-request
+fullscreen while still hidden (off, pumped gap, on — back-to-back calls
+coalesce into a no-op and are what made the old code loop forever), map,
+commit the photo, then settle: if the compositor still switched the surface,
+up to two gapped off/on re-asserts follow — one visible jump, but the frame
+goes pixel-perfect and the log says so. Only a surface that survives both
+re-asserts is adopted and drawn at, so even an immovable compositor shows the
+photo without black strips. The window never *follows* a compositor resize;
+the mid-run guard re-checks until confirmed clean.
 
 ## Keys and mouse
 
