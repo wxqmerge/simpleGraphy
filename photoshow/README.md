@@ -73,7 +73,7 @@ the mid-run guard re-checks until confirmed clean.
 | S | next display |
 | E | open the photo's folder — `xdg-open`, or copy the path if there is no desktop |
 | F | switch between fit (the default: whole photo visible, black bars) and fill (cover, cropped centred) |
-| G | the photo's GPS fix on the map — opens `geo:lat,lon`, which GPXSee claims when installed |
+| G | the photo's GPS fix on the map — opens `geo:lat,lon`, which GPXSee claims when installed; with no `geo:` handler it falls back to an OpenStreetMap permalink of the spot |
 | ? / H | the available keys and a line about the program, on screen |
 | Esc | quit |
 | mouse left / right | next / previous; the path also goes to the clipboard |

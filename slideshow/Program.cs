@@ -241,8 +241,9 @@ static class Program
 
     // 'G' shows the current photo's GPS fix. GPXSee is the map, and it
     // understands geo: URIs (RFC 5870); the OS routes geo: to GPXSee when
-    // it is installed. Without a handler, fall back to the gpxsee.org
-    // homepage so the key is never dead.
+    // it is installed. Without a handler, fall back to an OpenStreetMap
+    // permalink of the exact spot (GPXSee ships no arm64-Linux binary, so
+    // the web map - not a download page - is the fallback everywhere).
     static void OpenMap()
     {
         if (gps == null) return;
@@ -250,15 +251,17 @@ static class Program
         // Invariant culture: on a comma-decimal locale (de-DE etc.) the
         // default formatting would emit 'geo:48,858093,2,...' - the decimal
         // comma collides with the RFC 5870 coordinate separator.
-        string uri = $"geo:{gps[0].ToString("F6", CultureInfo.InvariantCulture)}," +
-                     $"{gps[1].ToString("F6", CultureInfo.InvariantCulture)}";
+        string lat = gps[0].ToString("F6", CultureInfo.InvariantCulture);
+        string lon = gps[1].ToString("F6", CultureInfo.InvariantCulture);
         try
         {
-            Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo($"geo:{lat},{lon}") { UseShellExecute = true });
         }
         catch
         {
-            try { Process.Start(new ProcessStartInfo("https://www.gpxsee.org/") { UseShellExecute = true }); }
+            // mlat/mlon centers and pins; #map= sets the zoom.
+            string osm = $"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=16/{lat}/{lon}";
+            try { Process.Start(new ProcessStartInfo(osm) { UseShellExecute = true }); }
             catch { }
         }
         pic?.Invalidate();

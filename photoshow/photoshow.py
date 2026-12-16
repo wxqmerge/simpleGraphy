@@ -18,7 +18,7 @@ Keys
   S               next display
   E               open the photo's folder (xdg-open, else copy the path)
   F               fit (whole photo) / fill (cover the screen)
-  G               the photo's GPS fix, as a geo: URI for GPXSee
+  G               the photo's GPS fix: geo: URI for GPXSee, else a web map
   ? / H           the available keys, on screen
   Esc             quit
   mouse           left next, right previous; clicking also copies the path
@@ -923,9 +923,11 @@ def open_map(latlon, use_clipboard):
     """The G key: show the photo's GPS fix. GPXSee is the map, and it
     understands geo: URIs (RFC 5870) - 'geo:lat,lon' - which is what the
     desktop is asked to open; GPXSee claims that scheme when installed.
-    When nothing claims the scheme, the homepage opens instead - the same
-    fallback the Windows viewers use. Without a desktop session the URI
-    goes to the clipboard, like E's."""
+    When nothing claims the scheme, an OpenStreetMap permalink of the exact
+    fix opens instead (GPXSee publishes no arm64-Linux binary, so the web
+    map - not a download page - is the useful fallback everywhere; same in
+    the Windows viewers). Without a desktop session the URI goes to the
+    clipboard, like E's."""
     lat, lon = latlon
     uri = f'geo:{lat:.6f},{lon:.6f}'
     # Same gate as open_folder: a display session AND xdg-open, or the URI
@@ -951,12 +953,16 @@ def open_map(latlon, use_clipboard):
     except (OSError, subprocess.SubprocessError):
         handler = ''
     if not handler:
-        target = 'https://www.gpxsee.org/'
+        # OpenStreetMap permalink: mlat/mlon centers AND drops a pin, the
+        # #map= fragment sets the zoom. A future GPXSee install is still
+        # auto-preferred, because the geo: probe above comes first.
+        target = (f'https://www.openstreetmap.org/?mlat={lat:.6f}'
+                  f'&mlon={lon:.6f}#map=16/{lat:.6f}/{lon:.6f}')
     try:
         subprocess.Popen([opener, target], stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
         print(f'  opening {target}'
-              + ('' if handler else '  (nothing claims geo: - homepage)'))
+              + ('' if handler else '  (nothing claims geo: - web map)'))
     except OSError as exc:
         print(f'  xdg-open failed: {exc}', file=sys.stderr)
         use_clipboard(uri)
