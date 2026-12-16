@@ -69,6 +69,7 @@ except Exception:
 
 SDL_INIT_VIDEO = 0x00000020
 SDL_WINDOW_SHOWN = 0x00000004
+SDL_WINDOW_HIDDEN = 0x00000008
 SDL_WINDOW_FULLSCREEN = 0x00000001
 # SDL's own definition is (SDL_WINDOW_FULLSCREEN | 0x00001000): the LOW bit is
 # what makes a window fullscreen at all, 0x1000 only says "use the desktop mode".
@@ -201,6 +202,12 @@ class SDL2:
         self._setfs = decl('SDL_SetWindowFullscreen',
                            [ctypes.c_void_p, ctypes.c_uint32], ctypes.c_int,
                            required=False)
+        # both are stable SDL2 API since 2.0.0; declared optional so an exotic
+        # build lacking them degrades to "window behaves as before the
+        # hidden-start fix" rather than refusing to start
+        self._show = decl('SDL_ShowWindow', [ctypes.c_void_p], ctypes.c_int,
+                          required=False)
+        self._hide = decl('SDL_HideWindow', [ctypes.c_void_p], required=False)
         if lib.SDL_Init(SDL_INIT_VIDEO) != 0:
             sys.exit(f"SDL_Init failed: {self._err()}  (no display? try "
                      f"SDL_VIDEODRIVER=dummy --shot, or startx)")
@@ -236,7 +243,7 @@ class SDL2:
         (SDL_WINDOW_FULLSCREEN, 'fullscreen'),
         (0x00001000, 'fullscreen-desktop'),
         (SDL_WINDOW_SHOWN, 'shown'),
-        (0x00000008, 'hidden'),
+        (SDL_WINDOW_HIDDEN, 'hidden'),
         (0x00000010, 'borderless'),
         (0x00000020, 'resizable'),
         (0x00000040, 'minimized'),
@@ -324,17 +331,22 @@ class SDL2:
         fmts = list(struct.unpack_from('<%dI' % n, raw, p + 8)) if n else []
         return name, fmts
 
-    def open(self, title, w, h, x=0, y=0, desktop=False):
+    def open(self, title, w, h, x=0, y=0, desktop=False, shown=True):
         """Fullscreen-desktop window, or a plain window of that size when
         --geometry asked for one. SDL_WINDOW_FULLSCREEN on its own would ask the
         server to switch the display mode, which a Wayland compositor cannot be
-        told to do, so nothing here ever requests mode-setting fullscreen."""
-        flags = SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI
+        told to do, so nothing here ever requests mode-setting fullscreen.
+        shown=False opens hidden: the compositor's birth reconfiguration and
+        any re-assert happen with nothing on screen to blink (2026-12-15)."""
+        flags = SDL_WINDOW_ALLOW_HIGHDPI | (SDL_WINDOW_SHOWN if shown
+                                            else SDL_WINDOW_HIDDEN)
         if desktop:
             flags |= SDL_WINDOW_FULLSCREEN_DESKTOP
         self.win = self.lib.SDL_CreateWindow(title.encode(), x, y, w, h, flags)
         if not self.win:
             sys.exit(f"SDL_CreateWindow failed: {self._err()}")
+        if not shown and self._hide:
+            self._hide(self.win)      # belt and braces: SDL starts it hidden
         if desktop and self._setfs:
             # Send the protocol fullscreen request explicitly: SDL2's
             # wayland backend is not guaranteed to apply a creation-time
@@ -1097,8 +1109,9 @@ def main(argv=None):
     screen_idx = 0
     name, sx, sy, sw, sh, font = '', 0, 0, 0, 0, None
 
-    def open_on(idx):
-        """(Re)open the window on display `idx`; fullscreen unless --geometry."""
+    def open_on(idx, shown=True):
+        """(Re)open the window on display `idx`; fullscreen unless --geometry.
+        shown=False opens hidden, for the startup settling below."""
         nonlocal screen_idx, name, sx, sy, sw, sh, font
         sdl.close_window()
         screen_idx = idx % len(screens)
@@ -1115,7 +1128,7 @@ def main(argv=None):
             sw, sh = win_w, win_h
         requested = (sw, sh)
         font = pick_font(a.font, overlay_font_size(a.text_size, sh))
-        sdl.open(title, sw, sh, sx, sy, desktop=not windowed)
+        sdl.open(title, sw, sh, sx, sy, desktop=not windowed, shown=shown)
         ow, oh = sdl.output_size()
         if ow and oh and (ow, oh) != requested and (
                 not windowed or (ow >= sw and oh >= sh)):
@@ -1137,7 +1150,15 @@ def main(argv=None):
             print(f'  display: {name} {sw}x{sh} at {sx},{sy}{got}'
                   + ('  (windowed)' if windowed else ''))
 
-    open_on(0)
+    # 2026-12-15: open HIDDEN and show only when the first photo is already
+    # on the surface. Mutter reconfigures a just-mapped fullscreen window to
+    # panel+24px, and re-asserting fullscreen (the off/on toggle below) is a
+    # compositor-level event: the whole screen flickers. Visible, that was the
+    # startup blink (the "one visible in-flight re-assert" of the old accepted
+    # sequence); hidden, it is free. The settling beat and the in-flight
+    # guard are unchanged - only what the panel is allowed to see moved.
+    settle_hidden = (not windowed and sdl.current_driver() == 'wayland')
+    open_on(0, shown=not settle_hidden)
     lw, lh, wflags = sdl.window_state()
     if wflags is not None and not windowed and \
             not any('fullscreen' in f for f in wflags):
@@ -1172,11 +1193,12 @@ def main(argv=None):
     # panel+24px on every launch (a 10 s sleep did not prevent it:
     # this is the window's birth, not session settling). The explicit
     # fullscreen request in open() is the root fix; this beat is the
-    # invisible insurance - hold the first present, catch any oddity,
-    # toggle there, where correcting is free. The in-flight guard
-    # below keeps toggling too: the log-only experiment brought the
-    # border back, so the mid-run toggle is load-bearing for
-    # coverage, jump and all.
+    # insurance - hold the first present, catch any oddity, toggle
+    # there, where correcting is free - and since 2026-12-15 the
+    # window is hidden during it, so even a correcting toggle is
+    # invisible. The in-flight guard below keeps toggling too: the
+    # log-only experiment brought the border back, so the mid-run
+    # toggle is load-bearing for coverage, jump and all.
     if not windowed and sdl.current_driver() == 'wayland':
         settle_until = time.monotonic() + 2.0
         odd_since = 0.0
@@ -1253,6 +1275,19 @@ def main(argv=None):
 
     load_at(pos)
     draw()
+
+    if settle_hidden and sdl._show and not any(
+            'shown' in f for f in (wflags or [])):
+        # First frame is on the surface and the beat is done: reveal. The
+        # panel goes from the desktop straight to the photo - never to a
+        # black window, never through a flicker.
+        sdl._show(sdl.win)
+        if a.verbose:
+            odd, ow, oh, _ = fs_anomaly()
+            surf = f'{ow}x{oh}' if (ow, oh) != (0, 0) else 'unknown'
+            print(f'  note: window revealed - surface {surf}, held '
+                  f'{sw}x{sh}' + ('' if not odd else ' (odd; guard armed)'),
+                  flush=True)
 
     while running:
         for kind, *rest in sdl.pump():

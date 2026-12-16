@@ -51,6 +51,13 @@ Then run it:
 ./run_random.sh    /path/to/photos 5
 ```
 
+On Wayland the window opens **hidden** and is revealed the moment the first
+photo is already on its surface: the panel goes desktop → photo with no black
+window in between and no fullscreen re-assert flicker (the old startup blink —
+mutter resizes a just-mapped fullscreen window and re-asserting it flickers the
+whole screen; settling those birth pains behind a hidden window makes them
+invisible). The window still never follows a compositor resize.
+
 ## Keys and mouse
 
 | key | what |
