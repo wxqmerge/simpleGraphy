@@ -20,6 +20,7 @@ Examples (on the server):
   python3 generate_all.py --only www_daa www_misc  # just these
   python3 generate_all.py --exclude www_sothh      # everything except
   python3 generate_all.py --slideshow --random  # common flags work directly
+  python3 generate_all.py --maps                 # location snapshots too
   python3 generate_all.py --force -- --thumb-size 300
 
 Cron (daily 01:30, after the main gallery job):
@@ -137,8 +138,9 @@ def run_with_timeout(cmd, timeout):
 # generate_gallery.py flags accepted directly on generate_all.py (before --).
 # Only flags generate_gallery.py actually defines may be lifted: a name it does
 # not accept would be forwarded and exit the child with argparse error 2.
-GEN_BOOL_FLAGS = {'--slideshow', '--random', '--auto-faces'}
-GEN_VALUE_FLAGS = {'--thumb-size', '--random-depth'}
+GEN_BOOL_FLAGS = {'--slideshow', '--random', '--auto-faces', '--maps', '--maps-only'}
+GEN_VALUE_FLAGS = {'--thumb-size', '--random-depth', '--map-size', '--map-zoom-near',
+                   '--map-zoom-far', '--map-delay', '--tile-cache'}
 
 
 def main():
@@ -182,8 +184,10 @@ def main():
     parser = argparse.ArgumentParser(
         description='Run generate_gallery.py over every www_* directory.',
         epilog='Common generate_gallery.py flags (--slideshow --random '
-               '--auto-faces --thumb-size N --random-depth N) work directly; all '
-               'others go after -- (e.g. -- --some-flag)')
+               '--auto-faces --maps --maps-only --thumb-size N --random-depth N '
+               '--map-size N --map-zoom-near N --map-zoom-far N --map-delay S '
+               '--tile-cache DIR) work directly; all others go after -- '
+               '(e.g. -- --some-flag)')
     parser.add_argument('--base', default=os.environ.get(ENV_BASE, DEFAULT_BASE),
                         help=f'Base directory to scan (default: {DEFAULT_BASE}, '
                              f'or ${ENV_BASE})')
@@ -208,9 +212,11 @@ def main():
         # Don't silently forward typo'd flags meant for generate_gallery.py;
         # those must go after an explicit --
         parser.error(f"unrecognized arguments before '--': {' '.join(unknown)} "
-                     f"(known flags: --slideshow --random --auto-faces "
-                     f"--thumb-size N --random-depth N; other generate_gallery.py "
-                     f"flags belong after --)")
+                     f"(known flags: --slideshow --random --auto-faces --maps "
+                     f"--maps-only --thumb-size N --random-depth N --map-size N "
+                     f"--map-zoom-near N --map-zoom-far N --map-delay S "
+                     f"--tile-cache DIR; other generate_gallery.py flags belong "
+                     f"after --)")
     if args.force:
         passthrough.append('--force')
 

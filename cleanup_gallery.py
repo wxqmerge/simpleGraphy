@@ -3,10 +3,11 @@
 Gallery Cleanup - Removes orphaned generated assets.
 
 All generated content lives in each directory's .thumbs/ (thumbnails, LR
-images; .folder_cover choices moved there too). Orphan mode deletes .thumbs/
-files whose source photo/video is gone. Legacy .lr/ directories from older
-generations are reported, never deleted here - migrate_layout.py moves their
-contents into .thumbs/ (or cleanup --all removes them).
+images, location snapshots; .folder_cover choices moved there too). Orphan
+mode deletes .thumbs/ files whose source photo/video is gone. Legacy .lr/
+directories from older generations are reported, never deleted here -
+migrate_layout.py moves their contents into .thumbs/ (or cleanup --all
+removes them).
 
 User content is never deleted: .folder_cover (a broken one is reported as a
 warning so it can be fixed by hand - 2026-12-15 audit: this tool used to
@@ -75,13 +76,15 @@ def resolve_cover(subdir):
 
 def collect_expected(dirpath):
     """Compute the set of .thumbs/ filenames generate_gallery.py owns here
-    (thumbnails, LRs; video thumbs and cover dir-thumbs included).
+    (thumbnails, LRs, location snapshots; video thumbs and cover dir-thumbs
+    included).
 
     Returns None when the source directory cannot be scanned - callers MUST
     then skip the directory instead of treating every asset as orphaned.
     """
     expected_thumbs = set()
     expected_lr = set()
+    expected_maps = set()
     unknown_dir_thumbs = False
     source_count = 0
     try:
@@ -97,6 +100,11 @@ def collect_expected(dirpath):
                     source_count += 1
                     expected_thumbs.add(asset_key(entry.name) + '_thumb.jpg')
                     expected_lr.add(asset_key(entry.name) + '_LR.jpg')
+                    # Superset rule for maps: GPS state is not knowable here
+                    # without opening every file, so a map is expected for
+                    # EVERY image - orphan means "source gone", never "no GPS".
+                    expected_maps.add(asset_key(entry.name) + '_map_near.jpg')
+                    expected_maps.add(asset_key(entry.name) + '_map_far.jpg')
                 elif ext in VIDEO_EXTENSIONS:
                     expected_thumbs.add(asset_key(entry.name) + '_video_thumb.jpg')
             elif entry.is_dir() and entry.name not in EXCLUDED_DIRS:
@@ -110,7 +118,7 @@ def collect_expected(dirpath):
         except OSError as e:
             print(f"  [WARN] Error scanning {dirpath}: {e}")
             return None
-    return {'thumbs': expected_thumbs, 'lr': expected_lr,
+    return {'thumbs': expected_thumbs, 'lr': expected_lr, 'maps': expected_maps,
             'unknown_dir_thumbs': unknown_dir_thumbs, 'source_count': source_count}
 
 
@@ -144,6 +152,25 @@ def cleanup_lr(lr_dir, expected):
                     deleted.append(entry.path)
     except (PermissionError, OSError) as e:
         print(f"  [WARN] Error scanning {lr_dir}: {e}")
+        return []
+    return deleted
+
+
+def cleanup_maps(thumbs_dir, expected):
+    """Return orphaned location-snapshot files (<key>_map_near/far.jpg).
+    Superset rule from collect_expected: a map is expected for every image,
+    so a map is orphaned exactly when its source image is gone."""
+    deleted = []
+    try:
+        for entry in os.scandir(thumbs_dir):
+            if not entry.is_file():
+                continue
+            if not (entry.name.endswith('_map_near.jpg') or entry.name.endswith('_map_far.jpg')):
+                continue
+            if entry.name not in expected['maps']:
+                deleted.append(entry.path)
+    except (PermissionError, OSError) as e:
+        print(f"  [WARN] Error scanning {thumbs_dir}: {e}")
         return []
     return deleted
 
@@ -225,9 +252,11 @@ Examples:
     total_source_files = 0
     total_thumbs_found = 0
     total_lr_found = 0
+    total_maps_found = 0
     total_covers_found = 0
     total_thumbs_deleted = 0
     total_lr_deleted = 0
+    total_maps_deleted = 0
     total_covers_broken = 0
     total_legacy_lr_dirs = 0
     total_bytes_freed = 0
@@ -254,20 +283,24 @@ Examples:
         if args.verbose:
             print(f"\n{rel_path or 'root'}: {expected['source_count']} source file(s)")
         
-        # Check .thumbs directory - it holds thumbnails AND LRs now
+        # Check .thumbs directory - it holds thumbnails, LRs and location
+        # snapshots now
         thumbs_dir = current_path / '.thumbs'
         if thumbs_dir.is_dir():
             orphaned_thumbs = cleanup_thumbs(thumbs_dir, expected)
             orphaned_lr = cleanup_lr(thumbs_dir, expected)
+            orphaned_maps = cleanup_maps(thumbs_dir, expected)
             
-            # Count thumbnails and LRs in this directory
+            # Count thumbnails, LRs and location snapshots in this directory
             try:
                 thumb_count = sum(1 for e in os.scandir(thumbs_dir) if e.is_file() and e.name.endswith('_thumb.jpg'))
                 lr_count = sum(1 for e in os.scandir(thumbs_dir) if e.is_file() and e.name.endswith('_LR.jpg'))
+                map_count = sum(1 for e in os.scandir(thumbs_dir) if e.is_file() and (e.name.endswith('_map_near.jpg') or e.name.endswith('_map_far.jpg')))
                 total_thumbs_found += thumb_count
                 total_lr_found += lr_count
-                if args.verbose and (thumb_count or lr_count):
-                    print(f"    .thumbs/: {thumb_count} thumbnail(s), {lr_count} LR file(s)")
+                total_maps_found += map_count
+                if args.verbose and (thumb_count or lr_count or map_count):
+                    print(f"    .thumbs/: {thumb_count} thumbnail(s), {lr_count} LR file(s), {map_count} snapshot(s)")
             except (PermissionError, OSError):
                 pass
             
@@ -286,6 +319,14 @@ Examples:
                 print(f"  {len(orphaned_lr)} orphaned LR file(s): {lr_paths}")
                 total_lr_deleted += len(orphaned_lr)
                 total_bytes_freed += lr_sizes
+            
+            if orphaned_maps:
+                map_paths = [str(Path(p).relative_to(root_path)) for p in orphaned_maps]
+                map_sizes = sum(os.path.getsize(p) for p in orphaned_maps if Path(p).exists())
+                print(f"\n{rel_path}/.thumbs/")
+                print(f"  {len(orphaned_maps)} orphaned location snapshot(s): {map_paths}")
+                total_maps_deleted += len(orphaned_maps)
+                total_bytes_freed += map_sizes
         
         # Legacy .lr/ directories: reported, never deleted in orphan mode -
         # LRs live in .thumbs/ now; migrate_layout.py moves them, --all removes them
@@ -318,6 +359,7 @@ Examples:
     print(f"  Source files found: {total_source_files}")
     print(f"  Thumbnails found: {total_thumbs_found} ({total_thumbs_deleted} orphaned)")
     print(f"  LR files found: {total_lr_found} ({total_lr_deleted} orphaned)")
+    print(f"  Location snapshots found: {total_maps_found} ({total_maps_deleted} orphaned)")
     print(f"  Folder covers found: {total_covers_found} ({total_covers_broken} broken, reported not deleted)")
     print(f"  Legacy .lr dirs: {total_legacy_lr_dirs} (reported only - migrate_layout.py or --all)")
     print(f"  Total size to free: {total_bytes_freed / 1024 / 1024:.2f} MB")
@@ -331,6 +373,7 @@ Examples:
     
     deleted_thumbs = 0
     deleted_lr = 0
+    deleted_maps = 0
     deleted_bytes = 0
     
     for dirpath, dirnames, filenames in os.walk(root_path):
@@ -368,11 +411,24 @@ Examples:
                 except OSError as e:
                     print(f"  [ERROR] Failed to delete {lr_path}: {e}")
         
+        # Delete orphaned location snapshots (superset rule: a map is
+        # expected for every image, so orphan == its source is gone)
+        if thumbs_dir.is_dir():
+            for map_path in cleanup_maps(thumbs_dir, expected):
+                try:
+                    size = os.path.getsize(map_path)
+                    os.remove(map_path)
+                    deleted_maps += 1
+                    deleted_bytes += size
+                except OSError as e:
+                    print(f"  [ERROR] Failed to delete {map_path}: {e}")
+        
         # .folder_cover is never deleted here - see find_broken_covers.
 
     print("\nDone! Deleted:")
     print(f"  - {deleted_thumbs} thumbnail(s)")
     print(f"  - {deleted_lr} LR file(s)")
+    print(f"  - {deleted_maps} location snapshot(s)")
     print(f"  - Freed {deleted_bytes / 1024 / 1024:.2f} MB")
     
     return 0
