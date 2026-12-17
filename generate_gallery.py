@@ -3321,11 +3321,27 @@ def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, widt
             map_path = thumbs_dir / f'{key}_map_{suffix}.jpg'
             img, missing = render_map(lat, lon, zoom, map_size, cache_dir, delay)
             if img is None:
-                detail = (f"{missing} tile(s) unavailable" if missing
-                          else "flat single-colour tiles (uniform area - "
-                               "open ocean/ice - or tile-source problem)")
-                print(f"  [WARN] {os.path.basename(img_path)} {suffix} map: "
-                      f"{detail} - not saved (rerun to retry)")
+                if missing:
+                    print(f"  [WARN] {os.path.basename(img_path)} {suffix} map: "
+                          f"{missing} tile(s) unavailable - not saved "
+                          f"(rerun to retry)")
+                else:
+                    # Flat-guard refusal is deterministic - a rerun renders
+                    # the same uniform tiles - so "rerun to retry" was wrong
+                    # advice here, and a leftover from an earlier spec must
+                    # not survive the refusal (owner ruling 2026-12-17: a
+                    # refused tier shows NO box). Remove it and say so.
+                    note = ""
+                    if map_path.exists():
+                        try:
+                            map_path.unlink()
+                            note = " (stale file removed)"
+                        except OSError:
+                            pass
+                    print(f"  [WARN] {os.path.basename(img_path)} {suffix} map: "
+                          f"flat single-colour tiles (uniform area - open "
+                          f"ocean/ice - or tile-source problem) - "
+                          f"not saved{note}")
                 had_error = True
                 continue
             try:
