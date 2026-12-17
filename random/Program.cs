@@ -23,8 +23,9 @@ static class Program
     static int screenIdx = 0;
     static bool helpOn = false;
     static double[]? gps = null;          // current photo's fix, for the G key
-    static Image? mapNear;                // location snapshot pair for the
-    static Image? mapFar;                  // current photo (generator --maps)
+    static Image? mapNear;                // location snapshot trio (near /
+    static Image? mapMid;                 // mid / far squares) for the current
+    static Image? mapFar;                 // photo (generator --maps)
 
     // The panel ? / H opens. The keys are the whole interface, so the screen
     // says so instead of pointing at a manual. (No F line: the Windows
@@ -220,7 +221,7 @@ static class Program
             int iw = (int)(currentImage.Width * scale);
             int ih = (int)(currentImage.Height * scale);
             int photoX = (cw - iw) / 2;
-            if (mapNear != null || mapFar != null)
+            if (mapNear != null || mapMid != null || mapFar != null)
             {
                 box = MapLayout(cw, ch, iw, ih, pad + lines.Count * step);
                 photoX = box.PhotoX;
@@ -243,15 +244,19 @@ static class Program
             g.DrawString(lines[i], font, fg, pad, y);
         }
 
-        // Location snapshots (owner ruling 2026-12-17): near+far squares, a
-        // quarter of the screen height each, in the LOWER-LEFT corner (near
-        // on top); the photo was already shifted right above so the squares
-        // clear it where the free space allows (ruling B), and riding the
-        // image is fine where it doesn't (ruling A). Geometry is one pure
-        // function (MapLayout) - every branch provable, no window.
+        // Location snapshots (owner ruling 2026-12-17, 3-box spec): near /
+        // mid / far squares, a quarter of the screen height each, stacked in
+        // the LOWER-LEFT corner (bottom-to-top: far, mid, near); the photo
+        // was already shifted right above so the squares clear it where the
+        // free space allows (ruling B), and riding the image is fine where
+        // it doesn't (ruling A). Geometry is one pure function (MapLayout) -
+        // every branch provable, no window. A missing file (no GPS fix, or a
+        // uniform-area tier the generator refused) simply draws no box.
         if (box.Count >= 1 && mapNear != null)
             DrawMapSquare(g, mapNear, box.X, box.NearY, box.Size);
-        if (box.Count >= 2 && mapFar != null)
+        if (box.Count >= 2 && mapMid != null)
+            DrawMapSquare(g, mapMid, box.X, box.MidY, box.Size);
+        if (box.Count >= 3 && mapFar != null)
             DrawMapSquare(g, mapFar, box.X, box.FarY, box.Size);
 
         if (helpOn)
@@ -288,22 +293,24 @@ static class Program
     }
 
     // Geometry for the snapshot squares (owner ruling 2026-12-17, revised
-    // three times after owner eyes-on): each square is ch/4 (both stacked =
-    // ch/2 + gap), in the LOWER-LEFT corner - bottom-anchored at pad, near
-    // on top; the overlay text stays top-left. (Owner: "if we are doing the
-    // left side box, it makes sense to put it in the lower left". A future
-    // bottom-side box would sit right-bottom with the text moved
-    // left-bottom - parked by the owner, not built.) Ruling A: squares
-    // riding over the image is fine. Ruling B: shift the photo right so the
-    // squares clear it, as far as the free right space allows - the photo
-    // never leaves the screen. Pure and static - the harness proves every
-    // branch without a window. Everything in paint space (the space ch
-    // lives in), the same rule the overlay typography follows, so display
-    // scaling never double-applies. Ladder: base ch/4; the zone between the
-    // text block and the screen bottom decides FIT only - shrink-to-fit
-    // with floor ch/16, then near-only, then skip. MapBox.Count: 0 = skip,
-    // 1 = near only, 2 = both. MapBox.PhotoX: where the photo gets painted.
-    readonly record struct MapBox(int Size, int X, int NearY, int FarY, int Count, int PhotoX);
+    // after owner eyes-on, then extended to the 3-box spec): each square is
+    // ch/4, stacked three-deep in the LOWER-LEFT corner - bottom-anchored
+    // at pad, bottom-to-top far/mid/near; the overlay text stays top-left.
+    // (Owner: "if we are doing the left side box, it makes sense to put it
+    // in the lower left". A future bottom-side box would sit right-bottom
+    // with the text moved left-bottom - parked by the owner, not built.)
+    // Ruling A: squares riding over the image is fine. Ruling B: shift the
+    // photo right so the squares clear it, as far as the free right space
+    // allows - the photo never leaves the screen. Pure and static - the
+    // harness proves every branch without a window. Everything in paint
+    // space (the space ch lives in), the same rule the overlay typography
+    // follows, so display scaling never double-applies. Ladder: base ch/4;
+    // the zone between the text block and the screen bottom decides FIT
+    // only - shrink-to-fit all three with floor ch/16, then drop far
+    // (mid+near), then near-only, then skip. MapBox.Count: 0 = skip, 1 =
+    // near only, 2 = mid+near, 3 = all three. MapBox.PhotoX: where the
+    // photo gets painted.
+    readonly record struct MapBox(int Size, int X, int NearY, int MidY, int FarY, int Count, int PhotoX);
 
     static MapBox MapLayout(int cw, int ch, int iw, int ih, int textBottom)
     {
@@ -311,31 +318,44 @@ static class Program
         int gap = pad;
         int floor = ch / 16;                               // shrink-to-fit floor
         int centered = (cw - iw) / 2;                      // photo x, unshifted
-        int s = Math.Min(ch / 4, cw - 2 * pad);            // quarter height
+        int s = Math.Min(ch / 4, cw - 2 * pad);            // quarter height per box
         int size = 0, count = 0;
         if (s >= floor)
         {
             int top = textBottom + gap;
             int avail = ch - top - pad;
-            if (2 * s + gap <= avail) { size = s; count = 2; }
+            if (3 * s + 2 * gap <= avail) { size = s; count = 3; }
             else
             {
-                int s2 = (avail - gap) / 2;                // shrink to fit both
-                if (s2 >= floor) { size = s2; count = 2; }
+                int s2 = (avail - 2 * gap) / 3;            // shrink to fit all three
+                if (s2 >= floor) { size = s2; count = 3; }
                 else
                 {
-                    int s3 = Math.Min(s, avail);           // near only
-                    if (s3 >= floor) { size = s3; count = 1; }
+                    int s3 = Math.Min(s, (avail - gap) / 2);  // drop far: mid+near
+                    if (s3 >= floor) { size = s3; count = 2; }
+                    else
+                    {
+                        int s4 = Math.Min(s, avail);        // near only
+                        if (s4 >= floor) { size = s4; count = 1; }
+                    }
                 }
             }
         }
-        if (count == 0) return new MapBox(0, 0, 0, 0, 0, centered);
-        // Lower-left: the stack anchors to the screen bottom, near on top.
-        int nearY, farY = 0;
-        if (count == 2)
+        if (count == 0) return new MapBox(0, 0, 0, 0, 0, 0, centered);
+        // Lower-left: the stack anchors to the screen bottom - bottom-to-top
+        // far, mid, near. count 2 = mid+near (far dropped for space),
+        // count 1 = near only.
+        int nearY, midY = 0, farY = 0;
+        if (count == 3)
         {
             farY = ch - pad - size;          // far square's bottom edge at ch - pad
-            nearY = farY - gap - size;       // near above it, gap between
+            midY = farY - gap - size;
+            nearY = midY - gap - size;
+        }
+        else if (count == 2)
+        {
+            midY = ch - pad - size;
+            nearY = midY - gap - size;
         }
         else
         {
@@ -345,7 +365,7 @@ static class Program
         // clear the photo; capped at the free right space (= bar width).
         int want = pad + size + pad - centered;
         int room = cw - iw - centered;
-        return new MapBox(size, pad, nearY, farY, count, centered + Math.Min(Math.Max(0, want), room));
+        return new MapBox(size, pad, nearY, midY, farY, count, centered + Math.Min(Math.Max(0, want), room));
     }
 
     static void ApplyScreen()
@@ -508,10 +528,11 @@ static class Program
         pic?.Invalidate();
     }
 
-    // Location snapshots beside the photo: .thumbs/<key>_map_near.jpg +
-    // <key>_map_far.jpg (generator --maps, owner ruling 2026-12-17). Missing
-    // files are normal - no GPS fix, or maps not generated yet - and just
-    // mean no overlay.
+    // Location snapshots beside the photo: .thumbs/<key>_map_near.jpg,
+    // <key>_map_mid.jpg + <key>_map_far.jpg (generator --maps, owner ruling
+    // 2026-12-17, 3-box spec). Missing files are normal - no GPS fix, a
+    // uniform-area tier the generator refused, or maps not generated yet -
+    // and just mean no box for that tier.
     static void LoadMaps(string photoPath)
     {
         ClearMaps();
@@ -520,8 +541,10 @@ static class Program
             string dir = Path.GetDirectoryName(photoPath) ?? "";
             string key = AssetKey(Path.GetFileName(photoPath));
             string nearPath = Path.Combine(dir, ".thumbs", key + "_map_near.jpg");
+            string midPath = Path.Combine(dir, ".thumbs", key + "_map_mid.jpg");
             string farPath = Path.Combine(dir, ".thumbs", key + "_map_far.jpg");
             mapNear = LoadMapImage(nearPath);
+            mapMid = LoadMapImage(midPath);
             mapFar = LoadMapImage(farPath);
         }
         catch { }
@@ -531,6 +554,8 @@ static class Program
     {
         mapNear?.Dispose();
         mapNear = null;
+        mapMid?.Dispose();
+        mapMid = null;
         mapFar?.Dispose();
         mapFar = null;
     }
