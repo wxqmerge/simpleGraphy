@@ -244,11 +244,11 @@ static class Program
         }
 
         // Location snapshots (owner ruling 2026-12-17): near+far squares, a
-        // quarter of the screen height each, left-aligned below the text
-        // block, near on top; the photo was already shifted right above so
-        // the squares clear it where the free space allows (ruling B), and
-        // riding the image is fine where it doesn't (ruling A). Geometry is
-        // one pure function (MapLayout) - every branch provable, no window.
+        // quarter of the screen height each, in the LOWER-LEFT corner (near
+        // on top); the photo was already shifted right above so the squares
+        // clear it where the free space allows (ruling B), and riding the
+        // image is fine where it doesn't (ruling A). Geometry is one pure
+        // function (MapLayout) - every branch provable, no window.
         if (box.Count >= 1 && mapNear != null)
             DrawMapSquare(g, mapNear, box.X, box.NearY, box.Size);
         if (box.Count >= 2 && mapFar != null)
@@ -288,17 +288,21 @@ static class Program
     }
 
     // Geometry for the snapshot squares (owner ruling 2026-12-17, revised
-    // twice after owner eyes-on): each square is ch/4 (both stacked = ch/2 +
-    // gap), left-aligned at pad in the same column as the overlay text,
-    // below the text block, near on top. Ruling A: squares riding over the
-    // image is fine. Ruling B: shift the photo right so the squares clear
-    // it, as far as the free right space allows - the photo never leaves
-    // the screen. Pure and static - the harness proves every branch without
-    // a window. Everything in paint space (the space ch lives in), the same
-    // rule the overlay typography follows, so display scaling never
-    // double-applies. Ladder: base ch/4; shrink-to-fit with floor ch/16;
-    // then near-only; then skip. MapBox.Count: 0 = skip, 1 = near only,
-    // 2 = both. MapBox.PhotoX: where the photo gets painted.
+    // three times after owner eyes-on): each square is ch/4 (both stacked =
+    // ch/2 + gap), in the LOWER-LEFT corner - bottom-anchored at pad, near
+    // on top; the overlay text stays top-left. (Owner: "if we are doing the
+    // left side box, it makes sense to put it in the lower left". A future
+    // bottom-side box would sit right-bottom with the text moved
+    // left-bottom - parked by the owner, not built.) Ruling A: squares
+    // riding over the image is fine. Ruling B: shift the photo right so the
+    // squares clear it, as far as the free right space allows - the photo
+    // never leaves the screen. Pure and static - the harness proves every
+    // branch without a window. Everything in paint space (the space ch
+    // lives in), the same rule the overlay typography follows, so display
+    // scaling never double-applies. Ladder: base ch/4; the zone between the
+    // text block and the screen bottom decides FIT only - shrink-to-fit
+    // with floor ch/16, then near-only, then skip. MapBox.Count: 0 = skip,
+    // 1 = near only, 2 = both. MapBox.PhotoX: where the photo gets painted.
     readonly record struct MapBox(int Size, int X, int NearY, int FarY, int Count, int PhotoX);
 
     static MapBox MapLayout(int cw, int ch, int iw, int ih, int textBottom)
@@ -308,16 +312,16 @@ static class Program
         int floor = ch / 16;                               // shrink-to-fit floor
         int centered = (cw - iw) / 2;                      // photo x, unshifted
         int s = Math.Min(ch / 4, cw - 2 * pad);            // quarter height
-        int size = 0, top = 0, farY = 0, count = 0;
+        int size = 0, count = 0;
         if (s >= floor)
         {
-            top = textBottom + gap;
+            int top = textBottom + gap;
             int avail = ch - top - pad;
-            if (2 * s + gap <= avail) { size = s; count = 2; farY = top + s + gap; }
+            if (2 * s + gap <= avail) { size = s; count = 2; }
             else
             {
                 int s2 = (avail - gap) / 2;                // shrink to fit both
-                if (s2 >= floor) { size = s2; count = 2; farY = top + s2 + gap; }
+                if (s2 >= floor) { size = s2; count = 2; }
                 else
                 {
                     int s3 = Math.Min(s, avail);           // near only
@@ -326,11 +330,22 @@ static class Program
             }
         }
         if (count == 0) return new MapBox(0, 0, 0, 0, 0, centered);
+        // Lower-left: the stack anchors to the screen bottom, near on top.
+        int nearY, farY = 0;
+        if (count == 2)
+        {
+            farY = ch - pad - size;          // far square's bottom edge at ch - pad
+            nearY = farY - gap - size;       // near above it, gap between
+        }
+        else
+        {
+            nearY = ch - pad - size;         // near only, same anchor
+        }
         // Ruling B: shift right until the squares' right edge + a pad gap
         // clear the photo; capped at the free right space (= bar width).
         int want = pad + size + pad - centered;
         int room = cw - iw - centered;
-        return new MapBox(size, pad, top, farY, count, centered + Math.Min(Math.Max(0, want), room));
+        return new MapBox(size, pad, nearY, farY, count, centered + Math.Min(Math.Max(0, want), room));
     }
 
     static void ApplyScreen()
