@@ -397,8 +397,11 @@ static class Program
         // Invariant culture: on a comma-decimal locale (de-DE etc.) the
         // default formatting would emit 'geo:48,858093,2,...' - the decimal
         // comma collides with the RFC 5870 coordinate separator.
-        string lat = gps[0].ToString("F6", CultureInfo.InvariantCulture);
-        string lon = gps[1].ToString("F6", CultureInfo.InvariantCulture);
+        // "G8" = 8 significant digits: owner rule 2026-12-17 (~metre
+        // precision). G8 counts significant digits, not decimals - the old
+        // F6 was too coarse for 3-digit longitudes.
+        string lat = gps[0].ToString("G8", CultureInfo.InvariantCulture);
+        string lon = gps[1].ToString("G8", CultureInfo.InvariantCulture);
         try
         {
             Process.Start(new ProcessStartInfo($"geo:{lat},{lon}") { UseShellExecute = true });

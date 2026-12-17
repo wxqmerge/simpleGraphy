@@ -938,7 +938,7 @@ def app_map_uri(target, lat, lon):
     its file:// URI, or None if the page cannot be written."""
     html = ('<!DOCTYPE html><html><head><title>photoshow GPS fix</title>'
             f'<meta http-equiv="refresh" content="0; url={target}">'
-            f'</head><body>GPS fix {lat:.6f}, {lon:.6f}: '
+            f'</head><body>GPS fix {lat:.8g}, {lon:.8g}: '
             f'<a href="{target}">OpenStreetMap</a></body></html>')
     try:
         with open(APP_MAP_PATH, 'w', encoding='utf-8') as fh:
@@ -961,7 +961,10 @@ def open_map(latlon, use_clipboard):
     tab otherwise. Without a desktop session the URI goes to the
     clipboard, like E's."""
     lat, lon = latlon
-    uri = f'geo:{lat:.6f},{lon:.6f}'
+    # Owner rule 2026-12-17: GPS prints at 8 significant digits (~metre
+    # precision, past GPS truth). .8g counts significant digits, not
+    # decimals - the old .6f was too coarse for 3-digit longitudes.
+    uri = f'geo:{lat:.8g},{lon:.8g}'
     # Same gate as open_folder: a display session AND xdg-open, or the URI
     # goes to the clipboard. (2026-12-15 audit: this used to check only
     # xdg-open, so a console/ssh box got a silent no-op with a wrong message.)
@@ -988,8 +991,8 @@ def open_map(latlon, use_clipboard):
         # OpenStreetMap permalink: mlat/mlon centers AND drops a pin, the
         # #map= fragment sets the zoom. A future GPXSee install is still
         # auto-preferred, because the geo: probe above comes first.
-        target = (f'https://www.openstreetmap.org/?mlat={lat:.6f}'
-                  f'&mlon={lon:.6f}#map=16/{lat:.6f}/{lon:.6f}')
+        target = (f'https://www.openstreetmap.org/?mlat={lat:.8g}'
+                  f'&mlon={lon:.8g}#map=16/{lat:.8g}/{lon:.8g}')
         browser = next((shutil.which(b) for b in APP_BROWSERS
                         if shutil.which(b)), None)
         file_uri = app_map_uri(target, lat, lon) if browser else None
