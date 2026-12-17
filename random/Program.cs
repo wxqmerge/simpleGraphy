@@ -23,6 +23,8 @@ static class Program
     static int screenIdx = 0;
     static bool helpOn = false;
     static double[]? gps = null;          // current photo's fix, for the G key
+    static Image? mapNear;                // location snapshot pair for the
+    static Image? mapFar;                  // current photo (generator --maps)
 
     // The panel ? / H opens. The keys are the whole interface, so the screen
     // says so instead of pointing at a manual. (No F line: the Windows
@@ -178,11 +180,12 @@ static class Program
 
         int cw = pic.ClientSize.Width;
         int ch = pic.ClientSize.Height;
+        int iw = 0, ih = 0;   // fitted photo size in paint space (map geometry needs it)
         if (currentImage != null && cw > 0 && ch > 0)
         {
             float scale = Math.Min((float)cw / currentImage.Width, (float)ch / currentImage.Height);
-            int iw = (int)(currentImage.Width * scale);
-            int ih = (int)(currentImage.Height * scale);
+            iw = (int)(currentImage.Width * scale);
+            ih = (int)(currentImage.Height * scale);
             g.DrawImage(currentImage, (cw - iw) / 2, (ch - ih) / 2, iw, ih);
         }
 
@@ -229,6 +232,20 @@ static class Program
             g.DrawString(lines[i], font, fg, pad, y);
         }
 
+        // Location snapshots (owner ruling 2026-12-17): near+far squares in
+        // the left pillarbox bar, below the text block, near on top. Geometry
+        // is one pure function (MapLayout) so every branch is provable
+        // without a window; drawing just follows its box.
+        if (currentImage != null && (mapNear != null || mapFar != null) && cw > 0 && ch > 0)
+        {
+            int textBottom = pad + lines.Count * step;
+            var box = MapLayout(cw, ch, iw, ih, textBottom);
+            if (box.Count >= 1 && mapNear != null)
+                DrawMapSquare(g, mapNear, box.X, box.NearY, box.Size);
+            if (box.Count >= 2 && mapFar != null)
+                DrawMapSquare(g, mapFar, box.X, box.FarY, box.Size);
+        }
+
         if (helpOn)
         {
             // The help panel: a dark band across the middle of the screen
@@ -246,6 +263,51 @@ static class Program
             }
         }
 
+    }
+
+    // One painted location-snapshot square: the (square) map stretched to the
+    // box with a hairline border, so a bright map edge still reads against a
+    // bright photo. Maps are generated square, so no aspect distortion.
+    static void DrawMapSquare(Graphics g, Image img, int x, int y, int size)
+    {
+        try
+        {
+            g.DrawImage(img, x, y, size, size);
+            using var pen = new Pen(Color.FromArgb(200, 255, 255, 255), 1f);
+            g.DrawRectangle(pen, x, y, size, size);
+        }
+        catch { }
+    }
+
+    // Geometry for the snapshot squares (owner ruling 2026-12-17): squares
+    // stack in the LEFT pillarbox bar, below the overlay text block, near on
+    // top. Pure and static - the harness proves every branch without a
+    // window. Everything in paint space (the space ch lives in), the same
+    // rule the overlay typography follows, so display scaling never
+    // double-applies. Ladder: base size min(ch/4, bar-2pad); shrink-to-fit
+    // with floor ch/16; then near-only; then skip (black space only).
+    // MapBox.Count: 0 = skip, 1 = near only, 2 = both.
+    readonly record struct MapBox(int Size, int X, int NearY, int FarY, int Count);
+
+    static MapBox MapLayout(int cw, int ch, int iw, int ih, int textBottom)
+    {
+        int barW = (cw - iw) / 2;                          // left bar width
+        int pad = Math.Max(8, Math.Max(12, ch / 80) / 3);  // overlay pad rule
+        int gap = pad;
+        int floor = ch / 16;                               // shrink-to-fit floor
+        int s = Math.Min(ch / 4, barW - 2 * pad);
+        if (s < floor) return default;                     // bar too small: skip
+        int top = textBottom + gap;
+        int avail = ch - top - pad;
+        if (2 * s + gap <= avail)
+            return new MapBox(s, (barW - s) / 2, top, top + s + gap, 2);
+        int s2 = (avail - gap) / 2;                        // shrink to fit both
+        if (s2 >= floor)
+            return new MapBox(s2, (barW - s2) / 2, top, top + s2 + gap, 2);
+        int s3 = Math.Min(s, avail);                       // near only
+        if (s3 >= floor)
+            return new MapBox(s3, (barW - s3) / 2, top, 0, 1);
+        return default;                                    // nothing fits: skip
     }
 
     static void ApplyScreen()
@@ -395,6 +457,7 @@ static class Program
             infoParts = BuildInfo(img, path);
             currentImage?.Dispose();
             currentImage = new Bitmap(img);
+            LoadMaps(path);
         }
         catch
         {
@@ -402,8 +465,64 @@ static class Program
             currentImage?.Dispose();
             currentImage = null;
             gps = null;
+            ClearMaps();
         }
         pic?.Invalidate();
+    }
+
+    // Location snapshots beside the photo: .thumbs/<key>_map_near.jpg +
+    // <key>_map_far.jpg (generator --maps, owner ruling 2026-12-17). Missing
+    // files are normal - no GPS fix, or maps not generated yet - and just
+    // mean no overlay.
+    static void LoadMaps(string photoPath)
+    {
+        ClearMaps();
+        try
+        {
+            string dir = Path.GetDirectoryName(photoPath) ?? "";
+            string key = AssetKey(Path.GetFileName(photoPath));
+            string nearPath = Path.Combine(dir, ".thumbs", key + "_map_near.jpg");
+            string farPath = Path.Combine(dir, ".thumbs", key + "_map_far.jpg");
+            mapNear = LoadMapImage(nearPath);
+            mapFar = LoadMapImage(farPath);
+        }
+        catch { }
+    }
+
+    static void ClearMaps()
+    {
+        mapNear?.Dispose();
+        mapNear = null;
+        mapFar?.Dispose();
+        mapFar = null;
+    }
+
+    static Image? LoadMapImage(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            // Same stream-lifetime rule as the main photo: bytes first, then
+            // a pixel copy that survives disposal.
+            byte[] data = File.ReadAllBytes(path);
+            using var ms = new MemoryStream(data);
+            using var img = Image.FromStream(ms);
+            return new Bitmap(img);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    // Mirror of generate_gallery.asset_key: 'IMG_1.heic' -> 'IMG_1_heic'
+    // (stem, underscore, lower-cased extension without the dot). The viewer
+    // must derive map names exactly the way the generator writes them.
+    static string AssetKey(string fileName)
+    {
+        string stem = Path.GetFileNameWithoutExtension(fileName);
+        string ext = Path.GetExtension(fileName).TrimStart('.').ToLowerInvariant();
+        return stem + "_" + ext;
     }
 
     static List<string> BuildInfo(Image img, string path)
