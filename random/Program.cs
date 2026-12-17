@@ -356,6 +356,12 @@ static class Program
         catch (Exception ex) when (ex is UnauthorizedAccessException || ex is PathTooLongException || ex is IOException) { return; }
         foreach (var sd in subdirs)
         {
+            // Dot dirs (.thumbs, .lr, .git...) hold generated or user state,
+            // not photos - the generator keeps all of it there and the Python
+            // viewer skips dot dirs too. A Hidden attribute would not help:
+            // GetDirectories returns hidden dirs as well.
+            if (Path.GetFileName(sd).StartsWith('.')) continue;
+
             // Junctions and symlinks point elsewhere - following one back up
             // the tree (or to C:\) would loop enumeration forever.
             try
