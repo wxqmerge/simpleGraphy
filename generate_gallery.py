@@ -78,6 +78,27 @@ def format_size(size_bytes):
     return f"{size_bytes:.1f} TB"
 
 
+def mark_hidden(path):
+    """Mark a directory Hidden on Windows so Explorer skips it.
+
+    All generated content lives in .thumbs/ (owner ruling 2026-12-17). Dot
+    prefixes already hide it on Linux/macOS; Windows ignores dot prefixes and
+    needs the attribute instead. Best-effort and cosmetic: any failure is
+    ignored and the directory stays fully functional either way.
+    """
+    if sys.platform != 'win32':
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        attrs = kernel32.GetFileAttributesW(str(path))
+        if attrs == 0xFFFFFFFF:  # INVALID_FILE_ATTRIBUTES
+            return
+        kernel32.SetFileAttributesW(str(path), attrs | 0x00000002)  # FILE_ATTRIBUTE_HIDDEN
+    except (OSError, AttributeError):
+        pass
+
+
 def parse_args():
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
@@ -92,7 +113,9 @@ Examples:
   python generate_gallery.py galleries/ --random --random-depth 2
 
 Output Structure:
-   Each directory with images gets an index.html and .thumbs/ subdirectory.
+   Each directory with images gets an index.html. All generated content -
+   thumbnails, LR images and the .folder_cover choice - lives in that
+   directory's .thumbs/ (Hidden on Windows, dot-hidden elsewhere).
    Thumbnails are 400px max dimension JPG files (HEIF converted automatically).
          """
     )
@@ -267,13 +290,18 @@ def has_gallery_content(directory, _cache={}):
 
 
 def get_folder_cover(dirpath):
-    """Read and validate .folder_cover file.
+    """Read and validate the .folder_cover choice.
     
     Returns the resolved absolute path to the cover image, or None on any failure.
     Only accepts relative paths that stay inside dirpath. Validates the file exists
     and has a valid image extension.
+    
+    Covers live in .thumbs/ now (all generated content in one hidden dir); a
+    legacy <dir>/.folder_cover is still honoured - old trees keep working.
     """
-    cover_file = os.path.join(dirpath, '.folder_cover')
+    cover_file = os.path.join(dirpath, '.thumbs', '.folder_cover')
+    if not os.path.isfile(cover_file):
+        cover_file = os.path.join(dirpath, '.folder_cover')
     try:
         with open(cover_file, 'r', encoding='utf-8', errors='replace') as f:
             rel_path = f.read().strip()
@@ -313,10 +341,11 @@ def get_folder_cover(dirpath):
 
 
 def ensure_folder_cover(dirpath, root_path):
-    """Ensure a directory has a valid .folder_cover file.
+    """Ensure a directory has a valid .folder_cover choice.
     
-    If .folder_cover exists and points to a valid image, returns that path.
-    Otherwise, finds a default image (direct first, then recursive) and writes it.
+    If a cover exists (in .thumbs/ or, legacy, beside the photos) and points
+    to a valid image, returns that path. Otherwise finds a default image
+    (direct first, then recursive) and writes it to .thumbs/.folder_cover.
     Returns the resolved cover path, or None if no images exist.
     """
     existing = get_folder_cover(dirpath)
@@ -355,8 +384,11 @@ def ensure_folder_cover(dirpath, root_path):
     if default_image:
         # Compute relative path from dirpath to the image
         rel = os.path.relpath(default_image, dirpath).replace(os.sep, '/')
+        thumbs_dir = os.path.join(dirpath, '.thumbs')
         try:
-            with open(os.path.join(dirpath, '.folder_cover'), 'w', encoding='utf-8') as f:
+            os.makedirs(thumbs_dir, exist_ok=True)
+            mark_hidden(thumbs_dir)
+            with open(os.path.join(thumbs_dir, '.folder_cover'), 'w', encoding='utf-8') as f:
                 f.write(rel)
         except (IOError, OSError) as e:
             print(f"  [WARN] Failed to write .folder_cover for {dirpath}: {e}")
@@ -376,8 +408,9 @@ def get_slideshow_images(directory, output_dir):
             if entry.is_file():
                 ext = Path(entry.path).suffix.lower()
                 if ext in IMAGE_EXTENSIONS:
-                    # Determine lightbox source (LR if available; LRs live under output_dir)
-                    lr_file = Path(output_dir) / '.lr' / lr_name_for(entry.name)
+                    # Determine lightbox source (LR if available; LRs live in
+                    # output_dir's .thumbs/, like every other generated asset)
+                    lr_file = Path(output_dir) / '.thumbs' / lr_name_for(entry.name)
 
                     # Store paths relative to output_dir (galleries root)
                     rel_full = rel_url(os.path.relpath(entry.path, output_dir).replace(os.sep, '/'))
@@ -386,12 +419,10 @@ def get_slideshow_images(directory, output_dir):
                     else:
                         lightbox_src = rel_full
                     
-                    caption = read_caption(entry.path)
                     images.append({
                         'full': lightbox_src,
                         'fullRes': rel_full,
-                        'filename': entry.name,
-                        'caption': caption or ''
+                        'filename': entry.name
                     })
     except (PermissionError, OSError):
         pass
@@ -510,8 +541,9 @@ def get_random_pool(root_dir, page_dir, max_depth=None):
             if entry.is_file():
                 ext = Path(entry.path).suffix.lower()
                 if ext in IMAGE_EXTENSIONS:
-                    # Determine lightbox source (LR if available; LRs live under page_dir)
-                    lr_file = Path(page_dir) / rel_prefix.strip('/') / '.lr' / lr_name_for(entry.name)
+                    # Determine lightbox source (LR if available; LRs live in
+                    # each directory's .thumbs/, like every other generated asset)
+                    lr_file = Path(page_dir) / rel_prefix.strip('/') / '.thumbs' / lr_name_for(entry.name)
 
                     # Store paths relative to page_dir so they resolve correctly from any page
                     rel_full = rel_url(os.path.relpath(entry.path, page_dir).replace(os.sep, '/'))
@@ -520,12 +552,10 @@ def get_random_pool(root_dir, page_dir, max_depth=None):
                     else:
                         lightbox_src = rel_full
                     
-                    caption = read_caption(entry.path)
                     pool.append({
                         'full': lightbox_src,
                         'fullRes': rel_full,
-                        'filename': entry.name,
-                        'caption': caption or ''
+                        'filename': entry.name
                     })
             elif entry.is_dir() and entry.name not in EXCLUDED_DIRS:
                 new_prefix = rel_prefix + entry.name + '/'
@@ -567,8 +597,8 @@ def build_dir_tree(root_dir, page_dir, max_depth=None):
             if entry.is_file():
                 ext = Path(entry.path).suffix.lower()
                 if ext in IMAGE_EXTENSIONS:
-                    # LR images are generated under page_dir's mirrored .lr dirs
-                    lr_file = Path(page_dir) / rel_prefix.strip('/') / '.lr' / lr_name_for(entry.name)
+                    # LR images are generated under each directory's .thumbs/
+                    lr_file = Path(page_dir) / rel_prefix.strip('/') / '.thumbs' / lr_name_for(entry.name)
 
                     rel_full = rel_url(os.path.relpath(entry.path, page_dir).replace(os.sep, '/'))
                     if lr_file.exists():
@@ -576,12 +606,10 @@ def build_dir_tree(root_dir, page_dir, max_depth=None):
                     else:
                         lightbox_src = rel_full
                     
-                    caption = read_caption(entry.path)
                     images.append({
                         'full': lightbox_src,
                         'fullRes': rel_full,
-                        'filename': entry.name,
-                        'caption': caption or ''
+                        'filename': entry.name
                     })
             elif entry.is_dir() and entry.name not in EXCLUDED_DIRS:
                 subdir_path = os.path.join(dir_path, entry.name)
@@ -698,17 +726,6 @@ def get_exif_data(image_path):
     return exif_data
 
 
-def read_caption(image_path):
-    """Read .caption file alongside an image."""
-    cap_path = image_path + '.caption'
-    try:
-        with open(cap_path, 'r', encoding='utf-8', errors='replace') as f:
-            content = f.read().strip()
-            return content if content else None
-    except (IOError, OSError):
-        return None
-
-
 def asset_key(basename):
     """Collision-safe key for derived assets (thumbs/LRs): 'IMG_1.heic' -> 'IMG_1_heic'.
 
@@ -727,8 +744,8 @@ def lr_name_for(source_basename):
 def embed_json(obj):
     """Serialize JSON for embedding inside <script> tags.
 
-    Escapes '</' as '<\\/' (valid JSON string escape) so a filename or caption
-    containing '</script>' cannot terminate the script block.
+    Escapes '</' as '<\\/' (valid JSON string escape) so a filename containing
+    '</script>' cannot terminate the script block.
     """
     return json.dumps(obj, separators=(',', ':')).replace('</', '<\\/')
 
@@ -775,7 +792,7 @@ def auto_select_covers(root_path):
     """Scan directories and auto-select covers based on face detection.
     
     For each directory, scans all images, picks the one with the most
-    faces, and writes .folder_cover (overwrites existing covers).
+    faces, and writes .thumbs/.folder_cover (overwrites existing covers).
     """
     if not FACE_DETECTION:
         print("[ERROR] Face detection not available.")
@@ -809,8 +826,11 @@ def auto_select_covers(root_path):
             if existing and os.path.normpath(existing) == os.path.normpath(os.path.join(dirpath, rel)):
                 unchanged += 1
             else:
+                thumbs_dir = os.path.join(dirpath, '.thumbs')
                 try:
-                    with open(os.path.join(dirpath, '.folder_cover'), 'w', encoding='utf-8') as f:
+                    os.makedirs(thumbs_dir, exist_ok=True)
+                    mark_hidden(thumbs_dir)
+                    with open(os.path.join(thumbs_dir, '.folder_cover'), 'w', encoding='utf-8') as f:
                         f.write(rel)
                     updated += 1
                     print(f"  [FACES {best_count}] {os.path.relpath(dirpath, root_path) or '.'}: {os.path.basename(best_image)}")
@@ -928,8 +948,9 @@ def generate_lr_image(source_path, lr_dir, lr_size_max=2000, force=False):
                         new_height = int(height * scale)
                         img = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
                     
-                    # Ensure LR directory exists
+                    # Ensure LR directory exists (that is .thumbs/ since the layout move)
                     lr_dir.mkdir(parents=True, exist_ok=True)
+                    mark_hidden(lr_dir)
                     
                     # Save as JPEG
                     img.save(lr_path, 'JPEG', quality=85, optimize=True)
@@ -1092,6 +1113,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
     image_items = []
     thumbs_dir = os.path.join(output_dir, '.thumbs')
     os.makedirs(thumbs_dir, exist_ok=True)
+    mark_hidden(thumbs_dir)
     
     for img_path in images:
         basename = os.path.basename(img_path)
@@ -1132,29 +1154,22 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         item_class = 'gallery-item landscape' if is_landscape else 'gallery-item portrait'
         
         # Check if LR version is needed and generate it
-        lr_dir = Path(output_dir) / '.lr'
+        lr_dir = Path(output_dir) / '.thumbs'
         rel_lr = None
-        
+
         if needs_lr_version(img_path, width, height):
             generate_lr_image(img_path, lr_dir, force=force)
             lr_name = lr_name_for(basename)
             if (lr_dir / lr_name).exists():
-                rel_lr = html.escape(f'.lr/{lr_name}')
-        
+                rel_lr = html.escape(f'.thumbs/{lr_name}')
+
         # Use LR for lightbox if available, otherwise use full
         lightbox_src = rel_lr if rel_lr else rel_full
-        
-        # Read caption if available
-        caption = read_caption(img_path)
-        safe_caption = html.escape(caption) if caption else ''
-        caption_html = f'<span class="caption">{safe_caption}</span>' if caption else ''
-        caption_data = html.escape(caption) if caption else ''
-        
+
         image_items.append(f'''
             <div class="{item_class}">
-                <img src="{rel_thumb}" alt="{safe_basename}" data-full="{lightbox_src}" data-full-res="{rel_full}" data-exif="{exif_json}" data-gallery-path="{gallery_path}" data-caption="{caption_data}">
+                <img src="{rel_thumb}" alt="{safe_basename}" data-full="{lightbox_src}" data-full-res="{rel_full}" data-exif="{exif_json}" data-gallery-path="{gallery_path}">
                 <div class="overlay">
-                    {caption_html}
                     <span class="filename">{safe_basename}</span>
                 </div>
             </div>''')
@@ -1174,15 +1189,13 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
 
         rel_thumb = html.escape(f'.thumbs/{thumb_name}')
         rel_video = html.escape(os.path.relpath(vid_path, output_dir).replace(os.sep, '/'))
-        caption = read_caption(vid_path)
-        safe_caption = html.escape(caption) if caption else ''
         w, h = get_video_dimensions(vid_path)
         is_landscape = w > h if (w and h) else False
         item_class = 'gallery-item video landscape' if is_landscape else 'gallery-item video portrait'
 
         video_items.append(f'''
             <div class="{item_class}">
-                <img src="{rel_thumb}" alt="{html.escape(basename)}" data-video="{rel_video}" data-caption="{safe_caption}">
+                <img src="{rel_thumb}" alt="{html.escape(basename)}" data-video="{rel_video}">
                 <span class="video-badge">&#9654;</span>
                 <div class="overlay">
                     <span class="filename">{html.escape(basename)}</span>
@@ -2937,13 +2950,17 @@ def calculate_metrics(root_path, output_root):
                     pass
     metrics['photo_size'] = photo_size
     
-    # Total size of thumbnails
+    # Total size of thumbnails. .thumbs/ holds more than thumbs since the
+    # layout move (LRs, covers, migrated captions, soon location maps), so
+    # count by name: only *_thumb.jpg files are thumbnails.
     thumb_size = 0
     thumb_count = 0
     for dirpath, _, filenames in os.walk(root_path):
         if '.thumbs' not in dirpath.split(os.sep):
             continue
         for f in filenames:
+            if not f.endswith('_thumb.jpg'):
+                continue
             try:
                 thumb_size += os.path.getsize(os.path.join(dirpath, f))
                 thumb_count += 1
@@ -2952,13 +2969,15 @@ def calculate_metrics(root_path, output_root):
     metrics['thumb_count'] = thumb_count
     metrics['thumb_size'] = thumb_size
     
-    # Total size of LR images
+    # Total size of LR images (they live in .thumbs/ now)
     lr_size = 0
     lr_count = 0
     for dirpath, _, filenames in os.walk(root_path):
-        if '.lr' not in dirpath.split(os.sep):
+        if '.thumbs' not in dirpath.split(os.sep):
             continue
         for f in filenames:
+            if not f.endswith('_LR.jpg'):
+                continue
             try:
                 lr_size += os.path.getsize(os.path.join(dirpath, f))
                 lr_count += 1
@@ -3080,7 +3099,7 @@ def apply_covers(root_path, covers_file):
     """Apply folder covers from a text file.
     
     Reads one relative path per line. For each line, splits into directory + filename,
-    validates the image exists inside the gallery root, and writes a .folder_cover file.
+    validates the image exists inside the gallery root, and writes a .thumbs/.folder_cover file.
     Lines that escape the root ('../' or absolute) are skipped.
     """
     if not os.path.isfile(covers_file):
@@ -3146,9 +3165,12 @@ def apply_covers(root_path, covers_file):
             # Compute relative path from cover_dir to image
             rel = os.path.relpath(image_path, cover_dir).replace(os.sep, '/')
             
-            # Write .folder_cover
+            # Write .thumbs/.folder_cover
+            thumbs_dir = os.path.join(cover_dir, '.thumbs')
             try:
-                with open(os.path.join(cover_dir, '.folder_cover'), 'w', encoding='utf-8') as cf:
+                os.makedirs(thumbs_dir, exist_ok=True)
+                mark_hidden(thumbs_dir)
+                with open(os.path.join(thumbs_dir, '.folder_cover'), 'w', encoding='utf-8') as cf:
                     cf.write(rel)
                 updated += 1
             except (IOError, OSError) as e:

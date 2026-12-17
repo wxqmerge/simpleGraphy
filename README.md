@@ -118,5 +118,5 @@ Videos: `.mp4`, `.webm`, `.m4v` (a `.mov` must be H.264-converted first)
 | `slideshow/`, `random/` | The two .NET 10 WinForms Windows viewers (`photoshow` is the reference for features) |
 | `updateDCIM.sh` / `restoreDCIM.sh` | Cygwin: RAW + movies out of a DCIM tree, generated JPGs back in (both `--DRY_RUN` capable) |
 | `deploy_gallery.sh` | Generic nginx + certbot deployment template — the project's real gallery server runs Apache |
-| `generate_captions.py` / `caption_remaining.py` / `captions.md` | AI caption pipeline: `.caption` sidecars are the resume state; server config in `captions.md` |
+| ~~AI caption pipeline~~ (retired 2026-12) | `.caption` sidecar convention is dead: nothing reads or writes them anymore; `migrate_layout.py` sweeps existing files into `.thumbs/` |
 | `test_quick.py`, `test_nav.py`, `test_all_buttons.py` | Navigation regression checks over generated HTML (need a real generated tree; they fail loudly when it is missing) |

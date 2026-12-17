@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """
-Gallery Cleanup - Removes orphaned thumbnail and LR files.
+Gallery Cleanup - Removes orphaned generated assets.
 
-Scans gallery directories and deletes .thumbs/ and .lr/ files that don't
-have corresponding source images (e.g., after deleting photos).
+All generated content lives in each directory's .thumbs/ (thumbnails, LR
+images; .folder_cover choices moved there too). Orphan mode deletes .thumbs/
+files whose source photo/video is gone. Legacy .lr/ directories from older
+generations are reported, never deleted here - migrate_layout.py moves their
+contents into .thumbs/ (or cleanup --all removes them).
 
-.folder_cover files are USER CONFIG and are never deleted - a broken one
-is reported as a warning so it can be fixed by hand. (2026-12-15 audit:
-this tool used to delete covers with unparseable content, contradicting
-the never-auto-delete rule.)
+User content is never deleted: .folder_cover (a broken one is reported as a
+warning so it can be fixed by hand - 2026-12-15 audit: this tool used to
+delete covers with unparseable content, contradicting the never-auto-delete
+rule) and retired .caption sidecars. Both may sit inside .thumbs/ now.
 
 Usage:
     python cleanup_gallery.py galleries/
@@ -53,8 +56,14 @@ def _cover_target_ok(subdir, rel_path):
 
 
 def resolve_cover(subdir):
-    """Resolve a subdirectory's .folder_cover to an image path, or None."""
-    cover_file = subdir / '.folder_cover'
+    """Resolve a subdirectory's .folder_cover to an image path, or None.
+
+    Mirrors generate_gallery.get_folder_cover: .thumbs/ first, with the
+    legacy <dir>/.folder_cover as fallback.
+    """
+    cover_file = subdir / '.thumbs' / '.folder_cover'
+    if not cover_file.is_file():
+        cover_file = subdir / '.folder_cover'
     try:
         rel_path = cover_file.read_text(encoding='utf-8', errors='replace').strip()
     except (IOError, OSError):
@@ -65,7 +74,8 @@ def resolve_cover(subdir):
 
 
 def collect_expected(dirpath):
-    """Compute the set of .thumbs/.lr filenames generate_gallery.py owns here.
+    """Compute the set of .thumbs/ filenames generate_gallery.py owns here
+    (thumbnails, LRs; video thumbs and cover dir-thumbs included).
 
     Returns None when the source directory cannot be scanned - callers MUST
     then skip the directory instead of treating every asset as orphaned.
@@ -124,7 +134,8 @@ def cleanup_thumbs(thumbs_dir, expected):
 
 
 def cleanup_lr(lr_dir, expected):
-    """Return orphaned LR files."""
+    """Return orphaned LR files. Location-agnostic: filters by _LR.jpg name,
+    and LRs live in .thumbs/ since the layout move."""
     deleted = []
     try:
         for entry in os.scandir(lr_dir):
@@ -146,7 +157,9 @@ def find_broken_covers(dirpath):
     matches resolve_cover, so a cover is 'broken' for the same reason
     here as anywhere else.
     """
-    cover_file = dirpath / '.folder_cover'
+    cover_file = dirpath / '.thumbs' / '.folder_cover'
+    if not cover_file.is_file():
+        cover_file = dirpath / '.folder_cover'
     if not cover_file.is_file():
         return []
 
@@ -163,7 +176,7 @@ def find_broken_covers(dirpath):
 
 def main():
     parser = argparse.ArgumentParser(
-        description='Remove orphaned thumbnail and LR files from galleries.',
+        description='Remove orphaned generated files (thumbnails, LRs) from galleries.',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -195,7 +208,7 @@ Examples:
     parser.add_argument(
         '--all',
         action='store_true',
-        help='Remove ALL generated files (index.html, .thumbs/, .lr/)'
+        help='Remove ALL generated files (user content in .thumbs/ is spared)'
     )
     
     args = parser.parse_args()
@@ -216,6 +229,7 @@ Examples:
     total_thumbs_deleted = 0
     total_lr_deleted = 0
     total_covers_broken = 0
+    total_legacy_lr_dirs = 0
     total_bytes_freed = 0
     
     print(f"Scanning: {root_path}")
@@ -240,17 +254,20 @@ Examples:
         if args.verbose:
             print(f"\n{rel_path or 'root'}: {expected['source_count']} source file(s)")
         
-        # Check .thumbs directory
+        # Check .thumbs directory - it holds thumbnails AND LRs now
         thumbs_dir = current_path / '.thumbs'
         if thumbs_dir.is_dir():
             orphaned_thumbs = cleanup_thumbs(thumbs_dir, expected)
+            orphaned_lr = cleanup_lr(thumbs_dir, expected)
             
-            # Count thumbnails in this directory
+            # Count thumbnails and LRs in this directory
             try:
                 thumb_count = sum(1 for e in os.scandir(thumbs_dir) if e.is_file() and e.name.endswith('_thumb.jpg'))
+                lr_count = sum(1 for e in os.scandir(thumbs_dir) if e.is_file() and e.name.endswith('_LR.jpg'))
                 total_thumbs_found += thumb_count
-                if args.verbose and thumb_count > 0:
-                    print(f"    .thumbs/: {thumb_count} thumbnail(s), {len(orphaned_thumbs)} orphaned")
+                total_lr_found += lr_count
+                if args.verbose and (thumb_count or lr_count):
+                    print(f"    .thumbs/: {thumb_count} thumbnail(s), {lr_count} LR file(s)")
             except (PermissionError, OSError):
                 pass
             
@@ -261,31 +278,31 @@ Examples:
                 print(f"  {len(orphaned_thumbs)} orphaned thumbnail(s): {thumb_paths}")
                 total_thumbs_deleted += len(orphaned_thumbs)
                 total_bytes_freed += thumb_sizes
-        
-        # Check .lr directory
-        lr_dir = current_path / '.lr'
-        if lr_dir.is_dir():
-            orphaned_lr = cleanup_lr(lr_dir, expected)
-            
-            # Count LR files in this directory
-            try:
-                lr_count = sum(1 for e in os.scandir(lr_dir) if e.is_file() and e.name.endswith('_LR.jpg'))
-                total_lr_found += lr_count
-                if args.verbose and lr_count > 0:
-                    print(f"    .lr/: {lr_count} LR file(s), {len(orphaned_lr)} orphaned")
-            except (PermissionError, OSError):
-                pass
             
             if orphaned_lr:
                 lr_paths = [str(Path(p).relative_to(root_path)) for p in orphaned_lr]
                 lr_sizes = sum(os.path.getsize(p) for p in orphaned_lr if Path(p).exists())
-                print(f"\n{rel_path}/.lr/")
+                print(f"\n{rel_path}/.thumbs/")
                 print(f"  {len(orphaned_lr)} orphaned LR file(s): {lr_paths}")
                 total_lr_deleted += len(orphaned_lr)
                 total_bytes_freed += lr_sizes
         
+        # Legacy .lr/ directories: reported, never deleted in orphan mode -
+        # LRs live in .thumbs/ now; migrate_layout.py moves them, --all removes them
+        lr_dir = current_path / '.lr'
+        if lr_dir.is_dir():
+            try:
+                legacy_lr = sum(1 for e in os.scandir(lr_dir) if e.is_file())
+            except (PermissionError, OSError):
+                legacy_lr = 0
+            print(f"\n{rel_path}/.lr/")
+            print(f"  [WARN] legacy .lr/ dir ({legacy_lr} file(s)) - run migrate_layout.py (or cleanup --all); NOT deleted here")
+            total_legacy_lr_dirs += 1
+        
         # Check .folder_cover - user config: reported, never deleted
-        cover_file = current_path / '.folder_cover'
+        cover_file = current_path / '.thumbs' / '.folder_cover'
+        if not cover_file.is_file():
+            cover_file = current_path / '.folder_cover'
         if cover_file.is_file():
             total_covers_found += 1
             broken_covers = find_broken_covers(current_path)
@@ -302,6 +319,7 @@ Examples:
     print(f"  Thumbnails found: {total_thumbs_found} ({total_thumbs_deleted} orphaned)")
     print(f"  LR files found: {total_lr_found} ({total_lr_deleted} orphaned)")
     print(f"  Folder covers found: {total_covers_found} ({total_covers_broken} broken, reported not deleted)")
+    print(f"  Legacy .lr dirs: {total_legacy_lr_dirs} (reported only - migrate_layout.py or --all)")
     print(f"  Total size to free: {total_bytes_freed / 1024 / 1024:.2f} MB")
     
     if args.dry_run:
@@ -339,10 +357,9 @@ Examples:
                 except OSError as e:
                     print(f"  [ERROR] Failed to delete {thumb_path}: {e}")
         
-        # Delete orphaned LR files
-        lr_dir = current_path / '.lr'
-        if lr_dir.is_dir():
-            for lr_path in cleanup_lr(lr_dir, expected):
+        # Delete orphaned LR files (they live in .thumbs/ now)
+        if thumbs_dir.is_dir():
+            for lr_path in cleanup_lr(thumbs_dir, expected):
                 try:
                     size = os.path.getsize(lr_path)
                     os.remove(lr_path)
@@ -398,24 +415,38 @@ def cleanup_all(root_path, dry_run=False):
             except OSError as e:
                 print(f"  [ERROR] Failed to delete {html_file}: {e}")
         
-        # Remove .thumbs directories
+        # Remove generated files from .thumbs/ - sparing user content that
+        # may live there now: .folder_cover choices and retired .caption
+        # sidecars are never auto-deleted, wherever they sit.
         thumbs_dir = current_path / '.thumbs'
         if thumbs_dir.is_dir():
             try:
-                thumb_size = sum(
-                    os.path.getsize(os.path.join(dirpath2, f))
-                    for dirpath2, _, files in os.walk(thumbs_dir)
-                    for f in files
-                )
-                if not dry_run:
-                    import shutil
-                    shutil.rmtree(thumbs_dir)
-                deleted_dirs.append((thumbs_dir, thumb_size))
-                total_freed += thumb_size
+                spared = []
+                freed = 0
+                for entry in os.scandir(thumbs_dir):
+                    if not entry.is_file():
+                        continue  # unexpected subdirs inside .thumbs: left untouched
+                    if entry.name == '.folder_cover' or entry.name.endswith('.caption'):
+                        spared.append(entry.name)
+                        continue
+                    size = os.path.getsize(entry.path)
+                    if not dry_run:
+                        os.remove(entry.path)
+                    freed += size
+                if not dry_run and not spared:
+                    try:
+                        thumbs_dir.rmdir()  # emptied completely - drop the dir too
+                    except OSError:
+                        pass
+                if spared:
+                    print(f"  [KEEP] {rel_path}/.thumbs/: user content spared - {spared}")
+                deleted_dirs.append((thumbs_dir, freed))
+                total_freed += freed
             except OSError as e:
-                print(f"  [ERROR] Failed to delete {thumbs_dir}: {e}")
+                print(f"  [ERROR] Failed to clean {thumbs_dir}: {e}")
         
-        # Remove .lr directories
+        # Remove legacy .lr directories (LRs live in .thumbs/ now; --all
+        # clears the old location too)
         lr_dir = current_path / '.lr'
         if lr_dir.is_dir():
             try:
