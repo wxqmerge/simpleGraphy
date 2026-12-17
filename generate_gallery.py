@@ -40,7 +40,7 @@ import urllib.request
 import warnings
 import sys
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 # Increase max image pixels to handle panoramas
 Image.MAX_IMAGE_PIXELS = 500_000_000
@@ -3214,7 +3214,9 @@ def render_map(lat, lon, zoom, size, cache_dir, delay):
     holey map is not saved, the next run retries and the cache makes the
     retry cheap."""
     n = 2 ** zoom
-    cx, cy = lonlat_to_tile_pixel(lon, lat, zoom)
+    px, py = lonlat_to_tile_pixel(lon, lat, zoom)
+    cx, cy = px / 256.0, py / 256.0      # lonlat_to_tile_pixel is pixel-space;
+                                         # half/span/paste below are tile units
     half = size / 2.0 / 256.0            # half-span in tile units
     x0, y0 = cx - half, cy - half        # top-left corner in tile units
     tx0, ty0 = int(math.floor(x0)), int(math.floor(y0))
@@ -3235,6 +3237,12 @@ def render_map(lat, lon, zoom, size, cache_dir, delay):
             img.paste(tile, (int(round((tx - x0) * 256)), int(round((ty - y0) * 256))))
     if missing:
         return None, missing
+    # Contamination guard: a real map is never a flat single-colour field.
+    # If the tile source serves placeholders (solid-colour PNGs with HTTP
+    # 200), snapshots would render "successfully" and look fine in counts -
+    # refuse the flat result instead of baking hundreds of blank boxes.
+    if max(ImageStat.Stat(img).stddev) < 3.0:
+        return None, 0
     draw = ImageDraw.Draw(img)
     c = size // 2
     r_out = max(6, size // 54)   # ~10px at the 540 default
@@ -3286,8 +3294,11 @@ def generate_maps_for_dir(dir_path, force, map_size, zoom_near, zoom_far, delay,
             map_path = thumbs_dir / f'{key}_map_{suffix}.jpg'
             img, missing = render_map(lat, lon, zoom, map_size, cache_dir, delay)
             if img is None:
+                detail = (f"{missing} tile(s) unavailable" if missing
+                          else "flat single-colour tiles (uniform area - "
+                               "open ocean/ice - or tile-source problem)")
                 print(f"  [WARN] {os.path.basename(img_path)} {suffix} map: "
-                      f"{missing} tile(s) unavailable - not saved (rerun to retry)")
+                      f"{detail} - not saved (rerun to retry)")
                 had_error = True
                 continue
             try:
