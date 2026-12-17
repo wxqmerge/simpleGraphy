@@ -23,8 +23,8 @@ Arguments:
     --maps              Also generate OSM location snapshots for GPS photos
     --maps-only         Only the location snapshots (skip thumbs/LRs/HTML)
     --map-size N        Snapshot edge length in pixels (default: 540)
-    --map-zoom-near N   Near-snapshot zoom level (default: 16)
-    --map-zoom-far N    Far-snapshot zoom level (default: 13)
+    --map-zoom-near N   Near-snapshot zoom level (default: 13)
+    --map-zoom-far N    Far-snapshot zoom level (default: 10)
     --map-delay S       Pause between OSM tile fetches (default: 0.1)
     --tile-cache DIR    OSM tile cache directory (default: per-user cache)
 """
@@ -213,18 +213,21 @@ Output Structure:
         help='Location snapshot edge length in pixels (default: 540)'
     )
 
+    # Owner ruling 2026-12-17: z16/z13 rendered "zoomed in far too much" at
+    # viewing distance - both out 3 levels (8x wider field of view, the same
+    # 8x~10x calibration accepted for the near-vs-far contrast).
     parser.add_argument(
         '--map-zoom-near',
         type=int,
-        default=16,
-        help='Zoom level for the near snapshot (default: 16, OSM max 19)'
+        default=13,
+        help='Zoom level for the near snapshot (default: 13, OSM max 19)'
     )
 
     parser.add_argument(
         '--map-zoom-far',
         type=int,
-        default=13,
-        help='Zoom level for the far snapshot (default: 13)'
+        default=10,
+        help='Zoom level for the far snapshot (default: 10)'
     )
 
     parser.add_argument(
