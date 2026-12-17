@@ -22,6 +22,7 @@ Arguments:
     --auto-faces        Pick folder covers by face count (needs dlib)
     --maps              Also generate OSM location snapshots for GPS photos
     --maps-only         Only the location snapshots (skip thumbs/LRs/HTML)
+    --tile-dir          Local tile dir <dir>/<z>/<x>/<y>.png - no OSM network
     --map-size N        Snapshot edge length in pixels (default: 540)
     --map-width-near M  Near box ground width in metres (default: 91.44 = 300 ft)
     --map-width-mid M   Mid box ground width in metres (default: 9656 = 6 mi)
@@ -256,6 +257,15 @@ Output Structure:
         help='Directory for cached OSM tiles (default: '
              '%%LOCALAPPDATA%%/simpleGraphy/osm-tiles on Windows, '
              '~/.cache/simpleGraphy/osm-tiles elsewhere)'
+    )
+
+    parser.add_argument(
+        '--tile-dir',
+        default=None,
+        help='Read map tiles from a local tile directory (<dir>/<z>/<x>/'
+             '<y>.png) instead of OSM. Never touches the network - a '
+             'missing tile counts as unavailable. For a self-hosted tile '
+             'stack.'
     )
 
     return parser.parse_args()
@@ -3183,10 +3193,21 @@ def lonlat_to_tile_pixel(lon, lat, zoom):
     return x, y
 
 
-def fetch_tile(zoom, tx, ty, cache_dir, delay):
+def fetch_tile(zoom, tx, ty, cache_dir, delay, tile_dir=None):
     """One OSM tile as an RGB image, or None when it could not be fetched.
     Cache-first; two attempts per tile; --map-delay sleeps only after real
-    fetches (cache hits are free) - the bulk-run politeness knob."""
+    fetches (cache hits are free) - the bulk-run politeness knob.
+    tile_dir (--tile-dir) switches to local-only mode: <tile_dir>/<z>/<x>/
+    <y>.png, never any network - a missing or corrupt tile returns None."""
+    if tile_dir:
+        local_path = Path(tile_dir) / str(zoom) / str(tx) / f'{ty}.png'
+        if local_path.is_file():
+            try:
+                with Image.open(local_path) as im:
+                    return im.convert('RGB').copy()
+            except Exception:
+                pass  # corrupt local tile: counts as unavailable, no refetch
+        return None
     cache_path = Path(cache_dir) / f'{zoom}_{tx}_{ty}.png'
     if cache_path.is_file():
         try:
@@ -3230,7 +3251,7 @@ def zoom_for_width(lat, width_m, size):
     return max(0, min(OSM_MAX_ZOOM, int(round(math.log2(mpp)))))
 
 
-def render_map(lat, lon, zoom, size, cache_dir, delay):
+def render_map(lat, lon, zoom, size, cache_dir, delay, tile_dir=None):
     """One square OSM snapshot centred on (lat, lon): tiles, red-dot/white-ring
     centre marker, attribution band burned in (OSM requirement). Returns
     (image, missing_tiles); image is None when any tile was unavailable - a
@@ -3251,7 +3272,7 @@ def render_map(lat, lon, zoom, size, cache_dir, delay):
             tx, ty = tx0 + i, ty0 + j
             wx = tx % n                       # the world repeats in x ...
             wy = max(0, min(n - 1, ty))       # ... and clamps at the poles in y
-            tile = fetch_tile(zoom, wx, wy, cache_dir, delay)
+            tile = fetch_tile(zoom, wx, wy, cache_dir, delay, tile_dir)
             if tile is None:
                 missing += 1
                 continue
@@ -3283,7 +3304,7 @@ def render_map(lat, lon, zoom, size, cache_dir, delay):
     return img, 0
 
 
-def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir):
+def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir, tile_dir=None):
     """Snapshot every GPS photo directly in dir_path. Returns counts:
     made / uptodate / no_gps / failed."""
     counts = {'made': 0, 'uptodate': 0, 'no_gps': 0, 'failed': 0}
@@ -3319,7 +3340,7 @@ def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, widt
         had_error = False
         for zoom, suffix in pending:
             map_path = thumbs_dir / f'{key}_map_{suffix}.jpg'
-            img, missing = render_map(lat, lon, zoom, map_size, cache_dir, delay)
+            img, missing = render_map(lat, lon, zoom, map_size, cache_dir, delay, tile_dir)
             if img is None:
                 if missing:
                     print(f"  [WARN] {os.path.basename(img_path)} {suffix} map: "
@@ -3359,7 +3380,7 @@ def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, widt
     return counts
 
 
-def generate_maps(root_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir):
+def generate_maps(root_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir, tile_dir=None):
     """The --maps / --maps-only pass over the whole tree. Same directory
     rules as the gallery walk (EXCLUDED_DIRS pruned). Returns total counts."""
     print(f"\nLocation snapshots: {root_path}")
@@ -3367,7 +3388,7 @@ def generate_maps(root_path, force, map_size, width_near, width_mid, width_far, 
     totals = {'made': 0, 'uptodate': 0, 'no_gps': 0, 'failed': 0}
     for dirpath, dirnames, _ in os.walk(root_path):
         dirnames[:] = [d for d in dirnames if d not in EXCLUDED_DIRS]
-        counts = generate_maps_for_dir(dirpath, force, map_size, width_near, width_mid, width_far, delay, cache_dir)
+        counts = generate_maps_for_dir(dirpath, force, map_size, width_near, width_mid, width_far, delay, cache_dir, tile_dir)
         for k in totals:
             totals[k] += counts[k]
         if counts['made'] or counts['failed']:
@@ -3630,6 +3651,7 @@ def main():
         return 1
 
     tile_cache_dir = args.tile_cache or default_tile_cache()
+    tile_dir = args.tile_dir
 
     # Check for HEIF support
     if not HEIF_SUPPORT:
@@ -3642,7 +3664,7 @@ def main():
         # Snapshots only: no thumbnails, no LRs, no HTML
         generate_maps(root_path, args.force, args.map_size, args.map_width_near,
                       args.map_width_mid, args.map_width_far, args.map_delay,
-                      tile_cache_dir)
+                      tile_cache_dir, tile_dir)
     else:
         # Walk directory tree and generate galleries
         # walk_and_generate always returns (total_pages, metrics) and prints the
@@ -3655,7 +3677,7 @@ def main():
         if args.maps:
             generate_maps(root_path, args.force, args.map_size, args.map_width_near,
                           args.map_width_mid, args.map_width_far, args.map_delay,
-                          tile_cache_dir)
+                          tile_cache_dir, tile_dir)
 
     # Set web-safe permissions (dirs 755, files 644) so nginx can serve the gallery
     fix_permissions(root_path, output_root)
