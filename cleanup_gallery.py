@@ -104,6 +104,7 @@ def collect_expected(dirpath):
                     # without opening every file, so a map is expected for
                     # EVERY image - orphan means "source gone", never "no GPS".
                     expected_maps.add(asset_key(entry.name) + '_map_near.jpg')
+                    expected_maps.add(asset_key(entry.name) + '_map_mid.jpg')
                     expected_maps.add(asset_key(entry.name) + '_map_far.jpg')
                 elif ext in VIDEO_EXTENSIONS:
                     expected_thumbs.add(asset_key(entry.name) + '_video_thumb.jpg')
@@ -157,7 +158,7 @@ def cleanup_lr(lr_dir, expected):
 
 
 def cleanup_maps(thumbs_dir, expected):
-    """Return orphaned location-snapshot files (<key>_map_near/far.jpg).
+    """Return orphaned location-snapshot files (<key>_map_near/mid/far.jpg).
     Superset rule from collect_expected: a map is expected for every image,
     so a map is orphaned exactly when its source image is gone."""
     deleted = []
@@ -165,7 +166,7 @@ def cleanup_maps(thumbs_dir, expected):
         for entry in os.scandir(thumbs_dir):
             if not entry.is_file():
                 continue
-            if not (entry.name.endswith('_map_near.jpg') or entry.name.endswith('_map_far.jpg')):
+            if not (entry.name.endswith('_map_near.jpg') or entry.name.endswith('_map_mid.jpg') or entry.name.endswith('_map_far.jpg')):
                 continue
             if entry.name not in expected['maps']:
                 deleted.append(entry.path)
@@ -295,7 +296,7 @@ Examples:
             try:
                 thumb_count = sum(1 for e in os.scandir(thumbs_dir) if e.is_file() and e.name.endswith('_thumb.jpg'))
                 lr_count = sum(1 for e in os.scandir(thumbs_dir) if e.is_file() and e.name.endswith('_LR.jpg'))
-                map_count = sum(1 for e in os.scandir(thumbs_dir) if e.is_file() and (e.name.endswith('_map_near.jpg') or e.name.endswith('_map_far.jpg')))
+                map_count = sum(1 for e in os.scandir(thumbs_dir) if e.is_file() and (e.name.endswith('_map_near.jpg') or e.name.endswith('_map_mid.jpg') or e.name.endswith('_map_far.jpg')))
                 total_thumbs_found += thumb_count
                 total_lr_found += lr_count
                 total_maps_found += map_count

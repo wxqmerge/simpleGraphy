@@ -139,8 +139,8 @@ def run_with_timeout(cmd, timeout):
 # Only flags generate_gallery.py actually defines may be lifted: a name it does
 # not accept would be forwarded and exit the child with argparse error 2.
 GEN_BOOL_FLAGS = {'--slideshow', '--random', '--auto-faces', '--maps', '--maps-only'}
-GEN_VALUE_FLAGS = {'--thumb-size', '--random-depth', '--map-size', '--map-zoom-near',
-                   '--map-zoom-far', '--map-delay', '--tile-cache'}
+GEN_VALUE_FLAGS = {'--thumb-size', '--random-depth', '--map-size', '--map-width-near',
+                   '--map-width-mid', '--map-width-far', '--map-delay', '--tile-cache'}
 
 
 def main():
@@ -185,7 +185,7 @@ def main():
         description='Run generate_gallery.py over every www_* directory.',
         epilog='Common generate_gallery.py flags (--slideshow --random '
                '--auto-faces --maps --maps-only --thumb-size N --random-depth N '
-               '--map-size N --map-zoom-near N --map-zoom-far N --map-delay S '
+               '--map-size N --map-width-near M --map-width-mid M --map-width-far M --map-delay S '
                '--tile-cache DIR) work directly; all others go after -- '
                '(e.g. -- --some-flag)')
     parser.add_argument('--base', default=os.environ.get(ENV_BASE, DEFAULT_BASE),
@@ -214,7 +214,7 @@ def main():
         parser.error(f"unrecognized arguments before '--': {' '.join(unknown)} "
                      f"(known flags: --slideshow --random --auto-faces --maps "
                      f"--maps-only --thumb-size N --random-depth N --map-size N "
-                     f"--map-zoom-near N --map-zoom-far N --map-delay S "
+                     f"--map-width-near M --map-width-mid M --map-width-far M --map-delay S "
                      f"--tile-cache DIR; other generate_gallery.py flags belong "
                      f"after --)")
     if args.force:

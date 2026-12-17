@@ -23,8 +23,9 @@ Arguments:
     --maps              Also generate OSM location snapshots for GPS photos
     --maps-only         Only the location snapshots (skip thumbs/LRs/HTML)
     --map-size N        Snapshot edge length in pixels (default: 540)
-    --map-zoom-near N   Near-snapshot zoom level (default: 13)
-    --map-zoom-far N    Far-snapshot zoom level (default: 10)
+    --map-width-near M  Near box ground width in metres (default: 91.44 = 300 ft)
+    --map-width-mid M   Mid box ground width in metres (default: 9656 = 6 mi)
+    --map-width-far M   Far box ground width in metres (default: 482803 = 300 mi)
     --map-delay S       Pause between OSM tile fetches (default: 0.1)
     --tile-cache DIR    OSM tile cache directory (default: per-user cache)
 """
@@ -213,21 +214,32 @@ Output Structure:
         help='Location snapshot edge length in pixels (default: 540)'
     )
 
-    # Owner ruling 2026-12-17: z16/z13 rendered "zoomed in far too much" at
-    # viewing distance - both out 3 levels (8x wider field of view, the same
-    # 8x~10x calibration accepted for the near-vs-far contrast).
+    # Owner ruling 2026-12-17 (3-box spec): boxes are calibrated by ground
+    # width - near 300 ft, mid 6 mi, far 300 mi - and each photo's zoom for
+    # a tier is computed from ITS latitude (Web Mercator metres-per-pixel
+    # scale with cos(lat)), rounded to the nearest integer and clamped to
+    # OSM's 0-19. Fixed zoom levels were rejected: z16/z13 rendered "zoomed
+    # in far too much" at viewing distance, and one zoom cannot serve every
+    # latitude.
     parser.add_argument(
-        '--map-zoom-near',
-        type=int,
-        default=13,
-        help='Zoom level for the near snapshot (default: 13, OSM max 19)'
+        '--map-width-near',
+        type=float,
+        default=91.44,
+        help='Near box ground width in metres (default: 91.44 = 300 ft)'
     )
 
     parser.add_argument(
-        '--map-zoom-far',
-        type=int,
-        default=10,
-        help='Zoom level for the far snapshot (default: 10)'
+        '--map-width-mid',
+        type=float,
+        default=9656.064,
+        help='Mid box ground width in metres (default: 9656 = 6 miles)'
+    )
+
+    parser.add_argument(
+        '--map-width-far',
+        type=float,
+        default=482803.2,
+        help='Far box ground width in metres (default: 482803 = 300 miles)'
     )
 
     parser.add_argument(
@@ -3207,6 +3219,17 @@ def fetch_tile(zoom, tx, ty, cache_dir, delay):
         return None
 
 
+def zoom_for_width(lat, width_m, size):
+    """Zoom level whose `size`-px box spans ~`width_m` metres of ground at
+    `lat`. Web Mercator: metres per world pixel = 156543.034*cos(lat)/2**z,
+    so z = log2(size * 156543.034 * cos(lat) / width_m), rounded to the
+    nearest integer and clamped to 0-OSM_MAX_ZOOM. OSM runs out at z19, so
+    e.g. '300 ft' lands ~380 ft at Avignon latitudes, wider near the
+    equator, narrower up north - the honest Mercator answer."""
+    mpp = size * 156543.034 * math.cos(math.radians(lat)) / width_m
+    return max(0, min(OSM_MAX_ZOOM, int(round(math.log2(mpp)))))
+
+
 def render_map(lat, lon, zoom, size, cache_dir, delay):
     """One square OSM snapshot centred on (lat, lon): tiles, red-dot/white-ring
     centre marker, attribution band burned in (OSM requirement). Returns
@@ -3260,7 +3283,7 @@ def render_map(lat, lon, zoom, size, cache_dir, delay):
     return img, 0
 
 
-def generate_maps_for_dir(dir_path, force, map_size, zoom_near, zoom_far, delay, cache_dir):
+def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir):
     """Snapshot every GPS photo directly in dir_path. Returns counts:
     made / uptodate / no_gps / failed."""
     counts = {'made': 0, 'uptodate': 0, 'no_gps': 0, 'failed': 0}
@@ -3275,7 +3298,11 @@ def generate_maps_for_dir(dir_path, force, map_size, zoom_near, zoom_far, delay,
             counts['no_gps'] += 1
             continue
         key = asset_key(os.path.basename(img_path))
-        targets = ((zoom_far, 'far'), (zoom_near, 'near'))
+        # latitude-aware zoom per tier (owner ruling 2026-12-17): each box
+        # is calibrated to a ground width at THIS photo's latitude.
+        targets = ((zoom_for_width(lat, width_far, map_size), 'far'),
+                   (zoom_for_width(lat, width_mid, map_size), 'mid'),
+                   (zoom_for_width(lat, width_near, map_size), 'near'))
         pending = [t for t in targets
                    if should_rebuild(img_path, thumbs_dir / f'{key}_map_{t[1]}.jpg', force)]
         if not pending:
@@ -3316,7 +3343,7 @@ def generate_maps_for_dir(dir_path, force, map_size, zoom_near, zoom_far, delay,
     return counts
 
 
-def generate_maps(root_path, force, map_size, zoom_near, zoom_far, delay, cache_dir):
+def generate_maps(root_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir):
     """The --maps / --maps-only pass over the whole tree. Same directory
     rules as the gallery walk (EXCLUDED_DIRS pruned). Returns total counts."""
     print(f"\nLocation snapshots: {root_path}")
@@ -3324,7 +3351,7 @@ def generate_maps(root_path, force, map_size, zoom_near, zoom_far, delay, cache_
     totals = {'made': 0, 'uptodate': 0, 'no_gps': 0, 'failed': 0}
     for dirpath, dirnames, _ in os.walk(root_path):
         dirnames[:] = [d for d in dirnames if d not in EXCLUDED_DIRS]
-        counts = generate_maps_for_dir(dirpath, force, map_size, zoom_near, zoom_far, delay, cache_dir)
+        counts = generate_maps_for_dir(dirpath, force, map_size, width_near, width_mid, width_far, delay, cache_dir)
         for k in totals:
             totals[k] += counts[k]
         if counts['made'] or counts['failed']:
@@ -3572,10 +3599,12 @@ def main():
 
     # Map-flag sanity: loud even without --maps (a typo'd flag lifted through
     # generate_all should fail, not be silently ignored)
-    for name, val in (('--map-zoom-near', args.map_zoom_near),
-                      ('--map-zoom-far', args.map_zoom_far)):
-        if not 0 <= val <= OSM_MAX_ZOOM:
-            print(f"Error: {name} must be 0-{OSM_MAX_ZOOM} (OSM max zoom); got {val}")
+    for name, val in (('--map-width-near', args.map_width_near),
+                      ('--map-width-mid', args.map_width_mid),
+                      ('--map-width-far', args.map_width_far)):
+        if not 0 < val <= 40075017:
+            print(f"Error: {name} must be >0 and <= 40075017 m (earth "
+                  f"circumference); got {val}")
             return 1
     if not 128 <= args.map_size <= 4096:
         print(f"Error: --map-size must be 128-4096; got {args.map_size}")
@@ -3595,8 +3624,9 @@ def main():
     
     if args.maps_only:
         # Snapshots only: no thumbnails, no LRs, no HTML
-        generate_maps(root_path, args.force, args.map_size, args.map_zoom_near,
-                      args.map_zoom_far, args.map_delay, tile_cache_dir)
+        generate_maps(root_path, args.force, args.map_size, args.map_width_near,
+                      args.map_width_mid, args.map_width_far, args.map_delay,
+                      tile_cache_dir)
     else:
         # Walk directory tree and generate galleries
         # walk_and_generate always returns (total_pages, metrics) and prints the
@@ -3607,8 +3637,9 @@ def main():
             print("\nNo directories with images or subdirectories found.")
 
         if args.maps:
-            generate_maps(root_path, args.force, args.map_size, args.map_zoom_near,
-                          args.map_zoom_far, args.map_delay, tile_cache_dir)
+            generate_maps(root_path, args.force, args.map_size, args.map_width_near,
+                          args.map_width_mid, args.map_width_far, args.map_delay,
+                          tile_cache_dir)
 
     # Set web-safe permissions (dirs 755, files 644) so nginx can serve the gallery
     fix_permissions(root_path, output_root)
