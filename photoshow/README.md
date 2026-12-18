@@ -74,6 +74,7 @@ the mid-run guard re-checks until confirmed clean.
 | E | open the photo's folder — `xdg-open`, or copy the path if there is no desktop |
 | F | switch between fit (the default: whole photo visible, black bars) and fill (cover, cropped centred) |
 | G | **pauses the show**, then the photo's GPS fix on the map — `geo:lat,lon` for a GPXSee-style handler; otherwise an OpenStreetMap map which (with a Chrome-family browser) opens in ONE reused window that every later G re-navigates |
+| P | screenshot of the screen — the frame recomposed and saved as PNG under `~/Pictures/photoshow-shots/` (timestamp + photo name); the log prints the full path |
 | ? / H | the available keys and a line about the program, on screen |
 | Esc | quit |
 | mouse left / right | next / previous; the path also goes to the clipboard |

@@ -25,6 +25,8 @@ static class Program
     static Image? mapNear;                // location snapshot trio (near /
     static Image? mapMid;                 // mid / far squares) for the current
     static Image? mapFar;                 // photo (generator --maps)
+    static string? statusText = null;     // transient on-screen note (the P
+    static System.Windows.Forms.Timer? statusTimer;   // key): no console here
 
     // The panel ? / H opens. The keys are the whole interface, so the screen
     // says so instead of pointing at a manual. (No F line: the Windows
@@ -38,6 +40,7 @@ static class Program
         "S                next display",
         "E                open in Explorer",
         "G                the photo's GPS fix, on the map (when it has one)",
+        "P                screenshot -> Pictures\\slideshow-shots",
         "mouse            left next, right previous; clicking pauses and copies",
         "? or H           this panel",
         "Esc              quit",
@@ -148,6 +151,9 @@ static class Program
                 case Keys.G:
                     OpenMap();
                     break;
+                case Keys.P:
+                    TakeScreenshot();
+                    break;
             }
         };
 
@@ -183,6 +189,8 @@ static class Program
             lines.Add("[PAUSED]");
             lines.Add("? = help");
         }
+        if (statusText != null)
+            lines.Add(statusText);
 
         // Typography carries the rules photoshow settled on: overlay font is
         // screen height / 80 (12 minimum), padding is font/3, line step is
@@ -265,6 +273,57 @@ static class Program
             }
         }
 
+    }
+
+    // P: screenshot of the screen - the window's own pixels as displayed,
+    // grabbed from the screen itself. Saved as PNG under Pictures with a
+    // timestamp and the photo's name. photoshow parity: S stays "next
+    // display"; P is the shot, and the path is said on screen because this
+    // viewer has no console.
+    static void TakeScreenshot()
+    {
+        try
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+                "slideshow-shots");
+            Directory.CreateDirectory(dir);
+            string stem = Path.GetFileNameWithoutExtension(images[index]);
+            foreach (char c in Path.GetInvalidFileNameChars())
+                stem = stem.Replace(c, '_');
+            string file = Path.Combine(dir,
+                DateTime.Now.ToString("yyyyMMdd-HHmmss") + "_" + stem + ".png");
+            var rect = form!.RectangleToScreen(form.ClientRectangle);
+            using (var bmp = new Bitmap(rect.Width, rect.Height))
+            using (var gfx = Graphics.FromImage(bmp))
+            {
+                gfx.CopyFromScreen(rect.Location, Point.Empty, bmp.Size);
+                bmp.Save(file, ImageFormat.Png);
+            }
+            ShowStatus("screenshot saved: " + file);
+        }
+        catch (Exception exc)
+        {
+            ShowStatus("screenshot failed: " + exc.Message);
+        }
+    }
+
+    // The transient note TakeScreenshot leaves in the overlay: four seconds,
+    // then the overlay is back to normal.
+    static void ShowStatus(string text)
+    {
+        statusText = text;
+        pic?.Invalidate();
+        statusTimer?.Dispose();
+        statusTimer = new System.Windows.Forms.Timer { Interval = 4000 };
+        statusTimer.Tick += (_, _) =>
+        {
+            statusTimer?.Dispose();
+            statusTimer = null;
+            statusText = null;
+            pic?.Invalidate();
+        };
+        statusTimer.Start();
     }
 
     // One painted location-snapshot square: the (square) map stretched to the

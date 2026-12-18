@@ -19,6 +19,7 @@ Keys
   E               open the photo's folder (xdg-open, else copy the path)
   F               fit (whole photo) / fill (cover the screen)
   G               pause, then GPS fix on the map (GPXSee via geo:, else web map)
+  P               screenshot of the screen -> ~/Pictures/photoshow-shots
   ? / H           the available keys, on screen
   Esc             quit
   mouse           left next, right previous; clicking also copies the path
@@ -813,6 +814,7 @@ HELP_LINES = (
     "E                open the photo's folder (or copy the path)",
     'F                fit (whole photo) / fill (cover the screen)',
     "G                pauses, then the photo's GPS fix on the map (if it has one)",
+    'P                screenshot of the screen -> ~/Pictures/photoshow-shots',
     'mouse            left next, right previous; clicking pauses and copies',
     '? or H           this panel',
     'Esc              quit',
@@ -1336,6 +1338,29 @@ def main(argv=None):
             print(f'{pos + 1}/{len(images)}  decoded {src}  drawn {drawn} '
                   f'on {sw}x{sh}  {images[pos]}', flush=True)
 
+    def take_screenshot():
+        # P: what is on screen, saved. photoshow draws every pixel itself, so
+        # render_frame IS the window - recomposing the frame is the screenshot,
+        # with no compositor screen-grab (wayland hands those out only through
+        # the desktop portal, which cannot run unattended). The full path is
+        # said out loud: the file is the proof, the log says where.
+        try:
+            out_dir = os.path.join(os.path.expanduser('~'), 'Pictures',
+                                   'photoshow-shots')
+            os.makedirs(out_dir, exist_ok=True)
+            stem = os.path.splitext(os.path.basename(images[pos]))[0]
+            out = os.path.join(out_dir, time.strftime('%Y%m%d-%H%M%S')
+                               + '_' + stem + '.png')
+            frame = render_frame(photo, images[pos], pos, len(images), info,
+                                 not is_playing, font, (sw, sh), fill_mode,
+                                 root, help_on)
+            frame.convert('RGB').save(out)
+            print(f'  screenshot saved: {out} ({sw}x{sh}) showing '
+                  f'{os.path.basename(images[pos])}', flush=True)
+        except Exception as exc:
+            print(f'  screenshot failed: {type(exc).__name__}: {exc}',
+                  file=sys.stderr, flush=True)
+
     load_at(pos)
     if settle_hidden:
         # The first present MUST come after the map: a wayland surface
@@ -1421,8 +1446,9 @@ def main(argv=None):
                     key = 63
                 # OS key-repeat: fine for stepping through photos, nonsense for
                 # toggles - holding ? or G would flicker the panel or fire the
-                # map handler a dozen times a second.
-                toggling = key in (115, 101, 102, 63, 104, 103)
+                # map handler a dozen times a second, and holding P would spam
+                # screenshot files.
+                toggling = key in (115, 101, 102, 63, 104, 103, 112)
                 if toggling and repeat:
                     continue
                 if key == SDLK_ESCAPE:
@@ -1482,6 +1508,8 @@ def main(argv=None):
                     else:
                         print('  no GPS data in %s'
                               % os.path.basename(images[pos]), flush=True)
+                elif key in (112,):                     # 'p' - screenshot
+                    take_screenshot()
                 else:
                     if a.verbose:
                         # Not bound to anything - said out loud so a driver
