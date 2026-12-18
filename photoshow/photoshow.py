@@ -16,7 +16,7 @@ Keys
   Space / Enter   play or pause
   Left / Right    previous / next
   S               next display
-  E               open the photo's folder (xdg-open, else copy the path)
+  E               open the photo's folder (xdg-open / open, else copy the path)
   F               fit (whole photo) / fill (cover the screen)
   G               pause, then GPS fix on the map (GPXSee via geo:, else web map)
   P               screenshot of the screen -> ~/Pictures/photoshow-shots
@@ -38,7 +38,11 @@ Without a display you can still see exactly what the overlay would look like:
   SDL_VIDEODRIVER=dummy photoshow.py FOLDER --shot /tmp/frame.png --geometry 1920x1080
 
 Requires a display for real use: a monitor plus an X session, or
-SDL_VIDEODRIVER=kmsdrm with the user in the video/render groups.
+SDL_VIDEODRIVER=kmsdrm with the user in the video/render groups. On
+macOS the same file runs as-is after `brew install sdl2 python` and
+`python3 -m pip install --user pillow pillow-heif` (the Heif wheel
+bundles libheif, so iPhone HEICs decode); E opens Finder, G hands
+the web map to the default browser.
 """
 
 import argparse
@@ -133,11 +137,21 @@ class SDL2:
     """Just enough SDL2 for a window, a texture and the event queue."""
 
     def __init__(self):
-        name = ctypes.util.find_library('SDL2') or 'libSDL2-2.0.so.0'
+        name = ctypes.util.find_library('SDL2')
+        if not name and platform.system() == 'Darwin':
+            # Homebrew's lib dir is not on dyld's default search path, so
+            # find_library comes back empty on an M-series Mac; look where
+            # brew actually puts it (Apple Silicon and Intel prefixes).
+            name = next((c for c in ('/opt/homebrew/lib/libSDL2.dylib',
+                                     '/usr/local/lib/libSDL2.dylib')
+                         if os.path.exists(c)), None)
+        tried = name or 'libSDL2-2.0.so.0'
         try:
-            self.lib = ctypes.CDLL(name)
+            self.lib = ctypes.CDLL(tried)
         except OSError as exc:
-            sys.exit(f"cannot load libSDL2 ({name}): {exc}")
+            hint = (' - on macOS: brew install sdl2'
+                    if platform.system() == 'Darwin' else '')
+            sys.exit(f"cannot load libSDL2 ({tried}){hint}: {exc}")
         lib = self.lib
 
         def decl(name, argtypes=None, restype=None, required=True):
@@ -778,7 +792,11 @@ def path_lines(path, root=None):
 FONT_CANDIDATES = ('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
                    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
                    '/usr/share/fonts/liberation/LiberationSans-Regular.ttf',
-                   '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf')
+                   '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+                   # macOS system fonts: pick_font skips what is not there, so
+                   # one list serves every box.
+                   '/System/Library/Fonts/Helvetica.ttc',
+                   '/System/Library/Fonts/SFNS.ttf')
 
 
 def pick_font(path, size):
@@ -1021,23 +1039,35 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
 
 # ----------------------------------------------------------------------- main
 
+def desktop_session():
+    """True when a desktop session exists to open things in: macOS always
+    does when a window is up; Linux needs a display environment."""
+    if platform.system() == 'Darwin':
+        return True
+    return bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
+
+
 def open_folder(path, use_clipboard):
-    """The E key: show the photo's folder. xdg-open when a desktop actually
-    exists, otherwise put the path on the clipboard so it can be pasted."""
+    """The E key: show the photo's folder. The desktop's opener (xdg-open on
+    Linux, open on macOS) when a desktop actually exists, otherwise put the
+    path on the clipboard so it can be pasted."""
     folder = os.path.dirname(path) or '.'
-    has_display = os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')
-    opener = shutil.which('xdg-open') if has_display else None
-    if not has_display:
+    if not desktop_session():
         use_clipboard(os.path.abspath(path))
         print('  no display session: path copied to clipboard instead of opened')
         return 'copied path (no desktop session)'
-    if opener:
-        try:
-            subprocess.Popen([opener, folder], stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
-            return f'opened {folder}'
-        except OSError as exc:
-            print(f'  xdg-open failed: {exc}', file=sys.stderr)
+    opener = 'open' if platform.system() == 'Darwin' else 'xdg-open'
+    if platform.system() != 'Darwin' and not shutil.which(opener):
+        use_clipboard(os.path.abspath(path))
+        print(f'  no {opener}; path copied to clipboard: '
+              f'{os.path.abspath(path)}')
+        return 'copied path (no file manager)'
+    try:
+        subprocess.Popen([opener, folder], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        return f'opened {folder}'
+    except OSError as exc:
+        print(f'  {opener} failed: {exc}', file=sys.stderr)
     use_clipboard(os.path.abspath(path))
     print(f"  no file manager; path copied to clipboard: {os.path.abspath(path)}")
     return 'copied path (no file manager)'
@@ -1088,6 +1118,21 @@ def open_map(latlon, use_clipboard):
     # precision, past GPS truth). .8g counts significant digits, not
     # decimals - the old .6f was too coarse for 3-digit longitudes.
     uri = f'geo:{lat:.8g},{lon:.8g}'
+    web = (f'https://www.openstreetmap.org/?mlat={lat:.8g}'
+           f'&mlon={lon:.8g}#map=16/{lat:.8g}/{lon:.8g}')
+    if platform.system() == 'Darwin':
+        # No xdg-mime to ask who claims geo:, and the Chromium --app window
+        # reuse is a CLI behaviour that does not survive macOS app
+        # activation: G hands the permalink to the default browser, which
+        # opens it in its own window or tab. The URL is said out loud.
+        try:
+            subprocess.Popen(['open', web], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+            print(f'  opening map in the default browser: {web}', flush=True)
+        except OSError as exc:
+            print(f'  open failed: {exc}', file=sys.stderr)
+            use_clipboard(uri)
+        return
     # Same gate as open_folder: a display session AND xdg-open, or the URI
     # goes to the clipboard. (2026-12-15 audit: this used to check only
     # xdg-open, so a console/ssh box got a silent no-op with a wrong message.)
@@ -1114,8 +1159,7 @@ def open_map(latlon, use_clipboard):
         # OpenStreetMap permalink: mlat/mlon centers AND drops a pin, the
         # #map= fragment sets the zoom. A future GPXSee install is still
         # auto-preferred, because the geo: probe above comes first.
-        target = (f'https://www.openstreetmap.org/?mlat={lat:.8g}'
-                  f'&mlon={lon:.8g}#map=16/{lat:.8g}/{lon:.8g}')
+        target = web
         browser = next((shutil.which(b) for b in APP_BROWSERS
                         if shutil.which(b)), None)
         file_uri = app_map_uri(target, lat, lon) if browser else None
@@ -1156,7 +1200,11 @@ def check_report(a, images, root):
     print(f'session     DISPLAY={os.environ.get("DISPLAY") or "-"}'
           f'  WAYLAND_DISPLAY={os.environ.get("WAYLAND_DISPLAY") or "-"}'
           f'  SDL_VIDEODRIVER={os.environ.get("SDL_VIDEODRIVER") or "auto"}')
-    print(f'E key       {shutil.which("xdg-open") or "no xdg-open: the path is copied instead"}')
+    if platform.system() == 'Darwin':
+        print('E key       open (macOS Finder)')
+        print('G key       the web map in the default browser (geo: probe is Linux-only)')
+    else:
+        print(f'E key       {shutil.which("xdg-open") or "no xdg-open: the path is copied instead"}')
     f = pick_font(a.font, 24)
     print(f'font        {getattr(f, "path", "builtin bitmap (poor: install ttf-dejavu/liberation)")} @24')
     try:

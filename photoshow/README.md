@@ -51,6 +51,20 @@ Then run it:
 ./run_random.sh    /path/to/photos 5
 ```
 
+On macOS (Homebrew) the same file and wrappers run as-is:
+
+```sh
+brew install sdl2 python
+python3 -m pip install --user pillow pillow-heif   # the Heif wheel bundles libheif
+python3 photoshow.py /path/to/photos --check       # says what this Mac has
+```
+
+`E` opens Finder via `open`; `G` hands the web map to the default browser —
+the reused `--app` window is a Chromium CLI behaviour that does not survive
+macOS app activation, so each `G` opens in the browser's own window or tab.
+The Wayland startup sequence below is Linux-only; on macOS the window takes
+the plain path.
+
 On Wayland the window opens **hidden** and the first frame is committed
 **after** mapping (a surface committed while hidden can map into a window the
 panel never shows). The sequence, probe-verified on a GNOME/mutter box where
@@ -262,3 +276,8 @@ what it recorded for a window created with each value (`SDL_GetWindowFlags`):
 requested, `0x1001` records `fullscreen` plus `fullscreen-desktop` and takes the
 display's size. That is how the "under the desktop" look got traced to a wrong
 constant rather than to the compositor.
+
+The macOS branches (Homebrew SDL2 paths, `open` for E/G, system fonts) are
+guarded so Linux behaviour is untouched, and everything shared with Linux was
+re-verified headlessly here — but the Cocoa driver itself (fullscreen, HiDPI
+scaling, keycodes) is unverified until run on a real Mac.
