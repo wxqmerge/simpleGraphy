@@ -47,6 +47,12 @@ from PIL import Image, ImageDraw, ImageFont, ImageStat
 # Increase max image pixels to handle panoramas
 Image.MAX_IMAGE_PIXELS = 500_000_000
 
+# Pillow >= 9.1 moved the resampling filters into Image.Resampling; the
+# gallery box still ships Pillow 9.0.1, where they exist only under the
+# top-level names. Resolve once so one codebase runs on both boxes (same
+# defensive spirit as the HEIF/exif guards below).
+_LANCZOS = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS')
+
 
 # Register HEIF support if available
 try:
@@ -1036,7 +1042,7 @@ def generate_lr_image(source_path, lr_dir, lr_size_max=2000, force=False):
                         scale = lr_size_max / dimension_sum
                         new_width = int(width * scale)
                         new_height = int(height * scale)
-                        img = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
+                        img = img.resize((new_width, new_height), _LANCZOS)
                     
                     # Ensure LR directory exists (that is .thumbs/ since the layout move)
                     lr_dir.mkdir(parents=True, exist_ok=True)
@@ -1091,7 +1097,7 @@ def generate_thumbnail(source_path, thumb_path, thumb_size):
                 # comment claimed a skip that never happened).
                 if img.width * img.height > 1000_000_000:
                     print(f"    [DOWNSCALE] Very large image: {os.path.basename(source_path)} ({img.width}x{img.height})")
-                    img = img.resize((thumb_size, int(thumb_size * img.height / img.width)), Image.Resampling.LANCZOS)
+                    img = img.resize((thumb_size, int(thumb_size * img.height / img.width)), _LANCZOS)
                 
                 # Convert to RGB if necessary (for JPEG output)
                 if img.mode in ('RGBA', 'P', 'LA'):
@@ -1119,7 +1125,7 @@ def generate_thumbnail(source_path, thumb_path, thumb_size):
                     img = img.crop((0, top, width, top + new_height))
                 
                 # Calculate new size maintaining aspect ratio
-                img.thumbnail((thumb_size, thumb_size), Image.Resampling.LANCZOS)
+                img.thumbnail((thumb_size, thumb_size), _LANCZOS)
                 
                 # Ensure thumbnail directory exists
                 thumb_path.parent.mkdir(parents=True, exist_ok=True)
