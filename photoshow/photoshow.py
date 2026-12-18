@@ -476,6 +476,34 @@ def collect(root):
     return out
 
 
+def asset_key(filename):
+    """Mirror of generate_gallery.asset_key: 'IMG_1.heic' -> 'IMG_1_heic'
+    (stem, underscore, lower-cased extension without the dot). The viewer
+    must derive map names exactly the way the generator writes them."""
+    stem, ext = os.path.splitext(filename)
+    return os.path.basename(stem) + '_' + ext[1:].lower()
+
+
+def load_maps(photo_path):
+    """The location-snapshot trio beside the photo (generator --maps, owner
+    ruling 2026-12-17, 3-box spec): .thumbs/<key>_map_near.jpg,
+    <key>_map_mid.jpg + <key>_map_far.jpg. A missing file is normal - no GPS
+    fix, a tier the generator refused, or maps not generated yet - and simply
+    means no square for that tier. Windows parity: LoadMaps."""
+    folder = os.path.dirname(photo_path)
+    key = asset_key(os.path.basename(photo_path))
+    trio = []
+    for tier in ('near', 'mid', 'far'):
+        p = os.path.join(folder, '.thumbs', f'{key}_map_{tier}.jpg')
+        try:
+            img = Image.open(p)
+            img.load()
+            trio.append(img.convert('RGB'))
+        except Exception:
+            trio.append(None)
+    return tuple(trio)
+
+
 # ---------------------------------------------------------------------- EXIF
 
 def human_size(n):
@@ -863,11 +891,106 @@ def resample_for(src, dst):
     return Image.LANCZOS if dst[0] < src[0] and dst[1] < src[1] else Image.BILINEAR
 
 
+# Geometry for the snapshot squares (owner ruling 2026-12-17, revised after
+# owner eyes-on, then extended to the 3-box spec) - a port of the Windows
+# MapLayout, rule for rule: each square is ch/4, stacked three-deep in the
+# LOWER-LEFT corner - bottom-anchored at pad, bottom-to-top far/mid/near; the
+# overlay text stays top-left. Ruling A: squares riding over the image is
+# fine. Ruling B: shift the photo right so the squares clear it, as far as
+# the free right space allows - the photo never leaves the screen. Pure and
+# static. Ladder: base ch/4; the zone between the text block and the screen
+# bottom decides FIT only - shrink-to-fit all three with floor ch/16, then
+# drop far (mid+near), then near-only, then skip. Returns None when there is
+# no room at all (caller keeps the photo centred), else
+# (size, x, near_y, mid_y, far_y, count, photo_x); count: 1 = near only,
+# 2 = mid+near, 3 = all three.
+def map_layout(cw, ch, iw, ih, text_bottom, pad):
+    gap = pad
+    floor = ch // 16                               # shrink-to-fit floor
+    centered = (cw - iw) // 2                      # photo x, unshifted
+    s = min(ch // 4, cw - 2 * pad)                 # quarter height per box
+    size = count = 0
+    if s >= floor:
+        top = text_bottom + gap
+        avail = ch - top - pad
+        if 3 * s + 2 * gap <= avail:
+            size, count = s, 3
+        else:
+            s2 = (avail - 2 * gap) // 3            # shrink to fit all three
+            if s2 >= floor:
+                size, count = s2, 3
+            else:
+                s3 = min(s, (avail - gap) // 2)    # drop far: mid+near
+                if s3 >= floor:
+                    size, count = s3, 2
+                else:
+                    s4 = min(s, avail)             # near only
+                    if s4 >= floor:
+                        size, count = s4, 1
+    if count == 0:
+        return None
+    if count == 3:
+        far_y = ch - pad - size                    # far's bottom at ch - pad
+        mid_y = far_y - gap - size
+        near_y = mid_y - gap - size
+    elif count == 2:
+        mid_y = ch - pad - size
+        near_y = mid_y - gap - size
+        far_y = 0
+    else:
+        near_y = mid_y = far_y = ch - pad - size   # near only, same anchor
+    # Ruling B: shift right until the squares' right edge + a pad gap clear
+    # the photo; capped at the free right space (= bar width).
+    want = pad + size + pad - centered
+    room = cw - iw - centered
+    return size, pad, near_y, mid_y, far_y, count, \
+        centered + min(max(0, want), room)
+
+
+def compose_maps(canvas, maps, box):
+    """The squares themselves: each loaded tier stretched into its box with a
+    hairline border, so a bright map edge still reads against a bright photo
+    (Windows parity: DrawMapSquare). Maps are generated square, so the
+    stretch carries no aspect distortion. A tier the layout dropped (or a
+    missing file) draws nothing."""
+    size, x, near_y, mid_y, far_y, count, _ = box
+    d = ImageDraw.Draw(canvas)
+    for i, y in enumerate((near_y, mid_y, far_y)):
+        if i >= count:
+            break
+        img = maps[i]
+        if img is None:
+            continue
+        canvas.paste(img.resize((size, size), resample_for(img.size, (size, size))),
+                     (x, y))
+        d.rectangle([x, y, x + size - 1, y + size - 1],
+                    outline=(255, 255, 255, 200), width=1)
+
+
 def render_frame(photo, path, index, total, info, paused, font, target, fill=False,
-                 root=None, help_on=False):
+                 root=None, help_on=False, maps=None):
     """Place the photo inside `target` - letterboxed, or with `fill` cropped
-    centred to the screen aspect - on black, then overlay the text. Paused
-    adds its two lines to the top block; help_on overlays the help panel."""
+    centred to the screen aspect - on black, then overlay the text, then the
+    location-snapshot squares (owner ruling 2026-12-17: lower-left stack, the
+    photo shifted right so the squares clear it where the free space allows),
+    then the help panel last. Paused adds its two lines to the top block."""
+    tw, th = target
+    lines = path_lines(path, root) + [f'{index + 1}/{total}'] + info
+    if paused:
+        lines.append('[PAUSED]')
+        lines.append('? = help')
+    pad = max(8, font.size // 3)
+
+    # The drawn photo's size decides the layout (Windows is fit-only; here
+    # fill covers the screen, which leaves the squares no shift room - they
+    # ride the photo, ruling A).
+    if photo is not None:
+        iw, ih = target if fill else fit_size(photo.size, target)
+    else:
+        iw, ih = 0, 0
+    box = map_layout(tw, th, iw, ih, pad + len(lines) * (font.size + 4), pad) \
+        if maps and any(maps) and photo is not None else None
+
     canvas = Image.new('RGBA', target, (0, 0, 0, 255))
     if photo is not None:
         if fill:
@@ -880,19 +1003,17 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
             src = photo.crop((x0, y0, x0 + cw, y0 + ch))
             canvas.paste(src.resize(target, resample_for(src.size, target)), (0, 0))
         else:
-            nw, nh = fit_size(photo.size, target)
+            nw, nh = iw, ih
+            photo_x = box[6] if box else (tw - nw) // 2
             canvas.paste(photo.resize((nw, nh), resample_for(photo.size, (nw, nh))),
-                         ((target[0] - nw) // 2, (target[1] - nh) // 2))
-    lines = path_lines(path, root) + [f'{index + 1}/{total}'] + info
-    if paused:
-        lines.append('[PAUSED]')
-        lines.append('? = help')
-    pad = max(8, font.size // 3)
+                         (photo_x, (th - nh) // 2))
     # The shadow is drawn by stamping the text a few pixels off-centre, so the
     # offsets have to follow the font size or small text looks smudged.
     k = max(1, font.size // 20)
     offsets = ((k, k), (-k, k), (k, -k), (-k, -k), (0, k + 1))
     canvas = compose(canvas, lines, font, pad, offsets, (0, 0, 0, 215))
+    if box:
+        compose_maps(canvas, maps, box)
     if help_on:
         canvas = compose_help(canvas, HELP_LINES, font, pad, offsets, target)
     return canvas
@@ -1146,9 +1267,10 @@ def main(argv=None):
         w, h = parse_geometry(a.geometry) or (1280, 720)
         target = (w, h)
         photo, info = load_and_info(images[pos], max(w, h))
+        maps = load_maps(images[pos])
         font = pick_font(a.font, overlay_font_size(a.text_size, h))
         frame = render_frame(photo, images[pos], pos, len(images), info, True,
-                             font, target, a.fill, root, a.keys)
+                             font, target, a.fill, root, a.keys, maps)
         frame.convert('RGB').save(a.shot)
         print(f'wrote {a.shot} ({w}x{h}) showing {images[pos]}')
         return 0
@@ -1302,13 +1424,19 @@ def main(argv=None):
 
     photo = None
     info = []
+    maps = (None, None, None)
     running = True
 
     def load_at(i):
-        nonlocal photo, info
+        nonlocal photo, info, maps
         try:
             photo = load_oriented(images[i], max(sw, sh))
             info = build_info(images[i], photo.size)
+            maps = load_maps(images[i])
+            if a.verbose and any(maps):
+                tiers = ','.join(t for t, m in zip(('near', 'mid', 'far'), maps) if m)
+                print(f'  note: snapshot squares for this photo: {tiers}',
+                      flush=True)
             if a.verbose and max(photo.size) < max(sw, sh):
                 print(f'  note: {os.path.basename(images[i])} decodes to '
                       f'{photo.size[0]}x{photo.size[1]} which is smaller than the '
@@ -1317,11 +1445,12 @@ def main(argv=None):
             print(f'  cannot load {images[i]}: {type(exc).__name__}: {exc}',
                   file=sys.stderr)
             photo, info = None, [f'Cannot load: {os.path.basename(images[i])}']
+            maps = (None, None, None)
 
     def draw():
         frame = render_frame(photo, images[pos], pos, len(images), info,
                              not is_playing, font, (sw, sh), fill_mode, root,
-                             help_on)
+                             help_on, maps)
         sdl.show(frame)
         sdl.title(f'{title} - {name} - {os.path.basename(images[pos])} '
                   f'({pos + 1}/{len(images)})')
@@ -1353,7 +1482,7 @@ def main(argv=None):
                                + '_' + stem + '.png')
             frame = render_frame(photo, images[pos], pos, len(images), info,
                                  not is_playing, font, (sw, sh), fill_mode,
-                                 root, help_on)
+                                 root, help_on, maps)
             frame.convert('RGB').save(out)
             print(f'  screenshot saved: {out} ({sw}x{sh}) showing '
                   f'{os.path.basename(images[pos])}', flush=True)

@@ -86,6 +86,15 @@ fix (0,0 counts as no fix) — the coordinates themselves are never drawn; `G`
 is what carries them to the map. `--shot FILE --keys` renders the help panel
 headlessly, like every other frame.
 
+When the generator has made location snapshots for a photo (`--maps`), the
+same trio the Windows viewers draw appears here: near / mid / far squares, a
+quarter of the screen height each, stacked in the LOWER-LEFT corner
+(bottom-to-top: far, mid, near), hairline-bordered, and the photo shifted
+right so the squares clear it as far as the free space allows. The files are
+read from `.thumbs/<stem>_<ext>_map_near.jpg` / `_mid` / `_far` beside the
+photo; a missing tier simply draws no square. `--verbose` says which tiers
+were found.
+
 Each photo is shown letterboxed on black with these lines over it, white text
 on a dark drop shadow, because a line that crosses a bright sky is unreadable
 any other way. The path goes inside-out — the filename first, because that is
