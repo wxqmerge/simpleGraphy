@@ -759,31 +759,31 @@ def load_oriented(path, want):
 
 def path_lines(path, root=None):
     """The path from the inside out: the file, then its directory, then each
-    level above it, and the start directory the user passed on the command line
-    last. The distinguishing part of a photo's name is at the END of the path, so
-    that is the line worth having at the top. Showing the start dir on its own
-    line also keeps the block the same height however deep the tree gets.
+    level above it - the start directory the user passed on the command line
+    included, split the same way. Owner ruling 2026-12-19: a deep start dir
+    (e.g. /Volumes/<drive>/www/.../260404_Avignon) must not collapse into one
+    long unsplit line; every level gets its own line, outermost last. The
+    distinguishing part of a photo's name is at the END of the path, so that
+    is the line worth having at the top. Block height grows with tree depth -
+    accepted trade-off.
 
     Slideshow runs are usually started from inside the album as `photoshow .`,
-    so '.' is stripped from the relative part and the start dir is shown as the
-    real directory it stands for: '.' on its own tells you nothing."""
-    rest = path.replace('\\', '/')
+    so '.' is resolved to the real directory it stands for: '.' on its own
+    tells you nothing."""
+    disp = path
     if root:
         r = root.replace('\\', '/').rstrip('/')
         if r == '.':
-            if rest.startswith('./'):
-                rest = rest[2:]
-        elif r and rest.startswith(r + '/'):
-            rest = rest[len(r) + 1:]
-    parts = [p for p in rest.split('/') if p and p != '.']
+            disp = os.path.abspath(path)
+        # else: disp stays as given - the start dir is part of the display
+        # path now, so its prefix must not be stripped.
+    parts = [p for p in disp.replace('\\', '/').split('/') if p and p != '.']
     if not parts:
         return [path]
-    lines = [parts[-1]] + [p + '/' for p in reversed(parts[:-1])]
-    if root:
-        shown = root.rstrip('/\\') or '/'
-        if not os.path.isabs(shown):
-            shown = os.path.abspath(shown)
-        lines.append(shown)
+    # A drive letter ('D:') is a line of its own without a trailing slash;
+    # every other level above the file keeps one, so the tree reads top-down.
+    lines = [parts[-1]] + [p + ('/' if not p.endswith(':') else '')
+                           for p in reversed(parts[:-1])]
     return lines
 
 
