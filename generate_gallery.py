@@ -3140,6 +3140,16 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             }}
         }}
         
+        function pauseForManualNav() {{
+            // Viewer parity (photoshow RIGHT/LEFT): manual navigation
+            // pauses the show; space or the play button resumes it.
+            if (slideshowPlaying) {{
+                slideshowPlaying = false;
+                updateSlideshowPlayPauseIcon();
+                stopSlideshowTimer();
+            }}
+        }}
+
         // Click on thumbnails to open lightbox
         images.forEach((img, index) => {{
             img.addEventListener('click', (e) => {{
@@ -3204,7 +3214,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                 const total = currentMode === 'sequential' ? sequentialImageList.length : randomPool.length;
                 slideshowIndex = (slideshowIndex - 1 + total) % total;
                 openSlideshowImage(slideshowIndex);
-                resetSlideshowTimer();
+                pauseForManualNav();
             }} else {{
                 showPrev();
             }}
@@ -3213,7 +3223,14 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         nextBtn.addEventListener('click', (e) => {{
             e.stopPropagation();
             if (lightbox.classList.contains('slideshow-active')) {{
-                slideshowNext();
+                pauseForManualNav();
+                if (currentMode === 'sequential') {{
+                    slideshowNext();
+                }} else {{
+                    // random: walk the shuffled chain, never redraw
+                    slideshowIndex = (slideshowIndex + 1) % randomPool.length;
+                    openSlideshowImage(slideshowIndex);
+                }}
             }} else {{
                 showNext();
             }}
@@ -3309,14 +3326,21 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                         const total = currentMode === 'sequential' ? sequentialImageList.length : randomPool.length;
                         slideshowIndex = (slideshowIndex - 1 + total) % total;
                         openSlideshowImage(slideshowIndex);
-                        resetSlideshowTimer();
+                        pauseForManualNav();
                     }} else {{
                         showPrev();
                     }}
                     break;
                 case 'ArrowRight':
                     if (lightbox.classList.contains('slideshow-active')) {{
-                        slideshowNext();
+                        pauseForManualNav();
+                        if (currentMode === 'sequential') {{
+                            slideshowNext();
+                        }} else {{
+                            // random: walk the shuffled chain, never redraw
+                            slideshowIndex = (slideshowIndex + 1) % randomPool.length;
+                            openSlideshowImage(slideshowIndex);
+                        }}
                     }} else {{
                         showNext();
                     }}
