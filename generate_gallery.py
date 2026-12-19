@@ -712,6 +712,9 @@ def get_random_pool(root_dir, page_dir, max_depth=None, include_thumb=False):
                     if include_thumb:
                         item['thumb'] = rel_url(rel_prefix + '.thumbs/'
                                                 + asset_key(entry.name) + '_thumb.jpg')
+                        item['maps'] = map_tier_manifest(
+                            Path(page_dir) / rel_prefix.strip('/') / '.thumbs',
+                            entry.name)
                     pool.append(item)
             elif entry.is_dir() and entry.name not in EXCLUDED_DIRS:
                 new_prefix = rel_prefix + entry.name + '/'
@@ -779,6 +782,9 @@ def build_dir_tree(root_dir, page_dir, max_depth=None, include_thumb=False):
                     if include_thumb:
                         item['thumb'] = rel_url(rel_prefix + '.thumbs/'
                                                 + asset_key(entry.name) + '_thumb.jpg')
+                        item['maps'] = map_tier_manifest(
+                            Path(page_dir) / rel_prefix.strip('/') / '.thumbs',
+                            entry.name)
                     images.append(item)
             elif entry.is_dir() and entry.name not in EXCLUDED_DIRS:
                 subdir_path = os.path.join(dir_path, entry.name)
@@ -966,6 +972,17 @@ def asset_key(basename):
 def lr_name_for(source_basename):
     """LR output filename for a source image basename."""
     return asset_key(source_basename) + '_LR.jpg'
+
+
+def map_tier_manifest(thumbs_dir, source_basename):
+    """The map-square tiers that exist on disk for one photo.
+
+    Embedded in the page (pool JSON + data-maps attribute) so the lightbox
+    never probes HTTP for a tier that is not there - each missing probe is a
+    console 404 the owner sees in F12 (2026-12-19)."""
+    key = asset_key(source_basename)
+    return [t for t in ('near', 'mid', 'far')
+            if (Path(thumbs_dir) / f'{key}_map_{t}.jpg').exists()]
 
 
 def embed_json(obj):
@@ -1382,9 +1399,10 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         # Use LR for lightbox if available, otherwise use full
         lightbox_src = rel_lr if rel_lr else rel_full
 
+        maps_attr = ','.join(map_tier_manifest(lr_dir, basename))
         image_items.append(f'''
             <div class="{item_class}">
-                <img src="{rel_thumb}" alt="{safe_basename}" data-full="{lightbox_src}" data-full-res="{rel_full}" data-exif="{exif_json}" data-gallery-path="{gallery_path}">
+                <img src="{rel_thumb}" alt="{safe_basename}" data-full="{lightbox_src}" data-full-res="{rel_full}" data-exif="{exif_json}" data-gallery-path="{gallery_path}" data-maps="{maps_attr}">
                 <div class="overlay">
                     <span class="filename">{safe_basename}</span>
                 </div>
@@ -1651,11 +1669,22 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             const prefix = mapLocFor(imageData);
             if (!prefix) return null;
             if (mapTierCache[prefix]) return mapTierCache[prefix];
-            const tiers = {
-                near: await mapTierLoad(prefix, 'near'),
-                mid: await mapTierLoad(prefix, 'mid'),
-                far: await mapTierLoad(prefix, 'far')
-            };
+            let tiers;
+            if (imageData && imageData.maps) {
+                // The generator embedded which tiers exist: trust it and
+                // skip HTTP probes for tiers that are not on disk.
+                tiers = {
+                    near: imageData.maps.includes('near'),
+                    mid: imageData.maps.includes('mid'),
+                    far: imageData.maps.includes('far')
+                };
+            } else {
+                tiers = {
+                    near: await mapTierLoad(prefix, 'near'),
+                    mid: await mapTierLoad(prefix, 'mid'),
+                    far: await mapTierLoad(prefix, 'far')
+                };
+            }
             mapTierCache[prefix] = tiers;
             return tiers;
         }
@@ -2693,7 +2722,12 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             fullRes: img.getAttribute('data-full-res'),
             exif: img.getAttribute('data-exif'),
             filename: img.alt || '',
-            thumb: img.getAttribute('src') || ''
+            thumb: img.getAttribute('src') || '',
+            // Generation-time tier manifest; null when the attribute is
+            // absent (older pages) so mapTiersFor falls back to probing.
+            maps: img.hasAttribute('data-maps')
+                ? img.getAttribute('data-maps').split(',').filter(Boolean)
+                : null
         }}));
         
        {sequential_js_block}
