@@ -21,6 +21,8 @@ static class Program
     static Image? currentImage;
     static int screenIdx = 0;
     static bool helpOn = false;
+    static bool hideMaps = false;          // M: snapshot squares on/off
+    static bool hideText = false;          // T: overlay block on/off
     static double[]? gps = null;          // current photo's fix, for the G key
     static Image? mapNear;                // location snapshot trio (near /
     static Image? mapMid;                 // mid / far squares) for the current
@@ -41,6 +43,9 @@ static class Program
         "E                open in Explorer",
         "G                the photo's GPS fix, on the map (when it has one)",
         "P                screenshot -> Pictures\\slideshow-shots",
+        "M                hide / show the map tiles",
+        "T                hide / show the overlay text",
+        "R                4 or 8 seconds per slide",
         "mouse            left next, right previous; clicking pauses and copies",
         "? or H           this panel",
         "Esc              quit",
@@ -154,6 +159,19 @@ static class Program
                 case Keys.P:
                     TakeScreenshot();
                     break;
+                case Keys.M:
+                    hideMaps = !hideMaps;
+                    ShowStatus(hideMaps ? "map tiles hidden" : "map tiles shown");
+                    break;
+                case Keys.T:
+                    hideText = !hideText;
+                    ShowStatus(hideText ? "overlay text hidden" : "overlay text shown");
+                    break;
+                case Keys.R:
+                    intervalMs = intervalMs == 4000 ? 8000 : 4000;
+                    if (timer != null) timer.Interval = intervalMs;
+                    ShowStatus($"{intervalMs / 1000} s per slide");
+                    break;
             }
         };
 
@@ -189,6 +207,11 @@ static class Program
             lines.Add("[PAUSED]");
             lines.Add("? = help");
         }
+        // T clears the overlay block but leaves the transient status toast:
+        // it is the only feedback the Windows viewers have for M/T/R (no
+        // console there), and it fades after four seconds either way.
+        if (hideText)
+            lines.Clear();
         if (statusText != null)
             lines.Add(statusText);
 
@@ -233,7 +256,7 @@ static class Program
             wide = iw == cw && ih < ch;
             int photoX = (cw - iw) / 2;
             int photoY = (ch - ih) / 2;
-            bool hasMaps = mapNear != null || mapMid != null || mapFar != null;
+            bool hasMaps = !hideMaps && (mapNear != null || mapMid != null || mapFar != null);
             if (hasMaps && wide)
             {
                 rowBox = MapLayoutRow(cw, ch, iw, ih, textW, textH);

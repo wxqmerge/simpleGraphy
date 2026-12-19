@@ -861,6 +861,9 @@ HELP_LINES = (
     'F                fit (whole photo) / fill (cover the screen)',
     "G                pauses, then the photo's GPS fix on the map (if it has one)",
     'P                screenshot of the screen -> ~/Pictures/photoshow-shots',
+    'M                hide / show the map tiles',
+    'T                hide / show the overlay text',
+    'R                4 or 8 seconds per slide',
     'mouse            left next, right previous; clicking pauses and copies',
     '? or H           this panel',
     'Esc              quit',
@@ -1034,7 +1037,7 @@ def compose_maps_stack(canvas, maps, box):
 
 
 def render_frame(photo, path, index, total, info, paused, font, target, fill=False,
-                 root=None, help_on=False, maps=None):
+                 root=None, help_on=False, maps=None, hide_text=False):
     """Place the photo inside `target` - letterboxed, or with `fill` cropped
     centred to the screen aspect - on black, then overlay text and the
     location snapshots, then the help panel last. Owner ruling 2026-12-19,
@@ -1048,14 +1051,17 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
     right where the free space allows (rulings A+B). Paused adds its two lines
     to the text block."""
     tw, th = target
-    lines = path_lines(path, root) + [f'{index + 1}/{total}'] + info
-    if paused:
+    # T hides the whole overlay block - path, counter, EXIF and the paused
+    # lines alike (owner 2026-12-19); the help panel is separate and stays.
+    lines = [] if hide_text else (
+        path_lines(path, root) + [f'{index + 1}/{total}'] + info)
+    if paused and not hide_text:
         lines.append('[PAUSED]')
         lines.append('? = help')
     pad = max(8, font.size // 3)
     step = font.size + 4
     text_h = len(lines) * step
-    text_w = int(max(font.getlength(l) for l in lines))  # int: feeds paste boxes
+    text_w = int(max(font.getlength(l) for l in lines)) if lines else 0
 
     # The drawn photo's size decides which arrangement runs: width-limited
     # (touches both sides, black bars top and bottom) gets the bottom band;
@@ -1478,6 +1484,8 @@ def main(argv=None):
     is_playing = True
     fill_mode = a.fill
     help_on = False
+    hide_maps = False
+    hide_text = False
     last = time.monotonic()
     last_poke = 0.0
     poke_at = 0.0
@@ -1574,7 +1582,8 @@ def main(argv=None):
     def draw():
         frame = render_frame(photo, images[pos], pos, len(images), info,
                              not is_playing, font, (sw, sh), fill_mode, root,
-                             help_on, maps)
+                             help_on, None if hide_maps else maps,
+                             hide_text=hide_text)
         sdl.show(frame)
         sdl.title(f'{title} - {name} - {os.path.basename(images[pos])} '
                   f'({pos + 1}/{len(images)})')
@@ -1606,7 +1615,8 @@ def main(argv=None):
                                + '_' + stem + '.png')
             frame = render_frame(photo, images[pos], pos, len(images), info,
                                  not is_playing, font, (sw, sh), fill_mode,
-                                 root, help_on, maps)
+                                 root, help_on, None if hide_maps else maps,
+                                 hide_text=hide_text)
             frame.convert('RGB').save(out)
             print(f'  screenshot saved: {out} ({sw}x{sh}) showing '
                   f'{os.path.basename(images[pos])}', flush=True)
@@ -1701,7 +1711,8 @@ def main(argv=None):
                 # toggles - holding ? or G would flicker the panel or fire the
                 # map handler a dozen times a second, and holding P would spam
                 # screenshot files.
-                toggling = key in (115, 101, 102, 63, 104, 103, 112)
+                toggling = key in (115, 101, 102, 63, 104, 103, 112,
+                                   109, 116, 114)
                 if toggling and repeat:
                     continue
                 if key == SDLK_ESCAPE:
@@ -1744,6 +1755,20 @@ def main(argv=None):
                                          if fill_mode else
                                          'off - whole photo visible, letterboxed'),
                           flush=True)
+                    draw()
+                elif key in (109,):                     # 'm' - map tiles on/off
+                    hide_maps = not hide_maps
+                    print('  map tiles %s' % ('hidden' if hide_maps else 'shown'),
+                          flush=True)
+                    draw()
+                elif key in (116,):                     # 't' - overlay text on/off
+                    hide_text = not hide_text
+                    print('  overlay text %s' % ('hidden' if hide_text else 'shown'),
+                          flush=True)
+                    draw()
+                elif key in (114,):                     # 'r' - 4 s or 8 s per slide
+                    interval = 8.0 if interval == 4 else 4.0
+                    print('  %g s per slide' % interval, flush=True)
                     draw()
                 elif key in (63, 104):                  # '?' or 'h' - help panel
                     help_on = not help_on
