@@ -919,7 +919,7 @@ def resample_for(src, dst):
 # drop far (mid+near), then near-only, then skip. Returns None when there is no
 # room at all, else (size, x0, y, count, gap); count: 1 = near only,
 # 2 = mid+near, 3 = all three.
-def map_layout(cw, ch, text_w, text_h, pad):
+def map_layout_row(cw, ch, text_w, text_h, pad):
     gap = pad
     floor = ch // 16                               # shrink-to-fit floor
     avail = cw - text_w - 3 * pad                  # row width right of text
@@ -945,7 +945,59 @@ def map_layout(cw, ch, text_w, text_h, pad):
     return size, pad + text_w + gap, ch - pad - size, count, gap
 
 
-def compose_maps(canvas, maps, box):
+# The 2026-12-17 arrangement, kept verbatim for every photo that is NOT
+# width-limited (owner ruling 2026-12-19, refined): text top-left, squares
+# stacked three-deep in the LOWER-LEFT corner, photo shifted right where the
+# free right space allows (ruling B), riding the image where it doesn't
+# (ruling A). Ladder: base ch/4; the zone between the text block and the
+# screen bottom decides FIT only - shrink-to-fit all three with floor ch/16,
+# then drop far (mid+near), then near-only, then skip. Returns None when
+# there is no room at all, else
+# (size, x, near_y, mid_y, far_y, count, photo_x).
+def map_layout_stack(cw, ch, iw, ih, text_bottom, pad):
+    gap = pad
+    floor = ch // 16                               # shrink-to-fit floor
+    centered = (cw - iw) // 2                      # photo x, unshifted
+    s = min(ch // 4, cw - 2 * pad)                 # quarter height per box
+    size = count = 0
+    if s >= floor:
+        top = text_bottom + gap
+        avail = ch - top - pad
+        if 3 * s + 2 * gap <= avail:
+            size, count = s, 3
+        else:
+            s2 = (avail - 2 * gap) // 3            # shrink to fit all three
+            if s2 >= floor:
+                size, count = s2, 3
+            else:
+                s3 = min(s, (avail - gap) // 2)    # drop far: mid+near
+                if s3 >= floor:
+                    size, count = s3, 2
+                else:
+                    s4 = min(s, avail)             # near only
+                    if s4 >= floor:
+                        size, count = s4, 1
+    if count == 0:
+        return None
+    if count == 3:
+        far_y = ch - pad - size                    # far's bottom at ch - pad
+        mid_y = far_y - gap - size
+        near_y = mid_y - gap - size
+    elif count == 2:
+        mid_y = ch - pad - size
+        near_y = mid_y - gap - size
+        far_y = 0
+    else:
+        near_y = mid_y = far_y = ch - pad - size   # near only, same anchor
+    # Ruling B: shift right until the squares' right edge + a pad gap clear
+    # the photo; capped at the free right space (= bar width).
+    want = pad + size + pad - centered
+    room = cw - iw - centered
+    return size, pad, near_y, mid_y, far_y, count, \
+        centered + min(max(0, want), room)
+
+
+def compose_maps_row(canvas, maps, box):
     """The squares themselves: the row laid left to right after the text block,
     each loaded tier stretched into its box with a hairline border, so a bright
     map edge still reads against a bright photo (Windows parity:
@@ -964,15 +1016,37 @@ def compose_maps(canvas, maps, box):
                     outline=(255, 255, 255, 200), width=1)
 
 
+def compose_maps_stack(canvas, maps, box):
+    """The 2026-12-17 stack: bottom-to-top far/mid/near in the lower-left
+    corner, same painter body the row version started from."""
+    size, x, near_y, mid_y, far_y, count, _ = box
+    d = ImageDraw.Draw(canvas)
+    for i, y in enumerate((near_y, mid_y, far_y)):
+        if i >= count:
+            break
+        img = maps[i]
+        if img is None:
+            continue
+        canvas.paste(img.resize((size, size), resample_for(img.size, (size, size))),
+                     (x, y))
+        d.rectangle([x, y, x + size - 1, y + size - 1],
+                    outline=(255, 255, 255, 200), width=1)
+
+
 def render_frame(photo, path, index, total, info, paused, font, target, fill=False,
                  root=None, help_on=False, maps=None):
     """Place the photo inside `target` - letterboxed, or with `fill` cropped
-    centred to the screen aspect - on black, then the overlay text bottom-left
-    and the snapshot row across the bottom (owner ruling 2026-12-19: the photo
-    lifts until its bottom clears that band, but only when the free vertical
-    space allows; a photo taller than the band stays centred and the band
-    rides over it), then the help panel last. Paused adds its two lines to the
-    text block."""
+    centred to the screen aspect - on black, then overlay text and the
+    location snapshots, then the help panel last. Owner ruling 2026-12-19,
+    refined the same day: the bottom band (text bottom-left + snapshot row
+    across the bottom + photo lifted clear of it) is used ONLY when the photo
+    is width-limited - it touches both sides and leaves black bars top and
+    bottom, so the band covers nothing; the photo lifts until its bottom
+    clears the band, but only when the free vertical space allows. Every other
+    photo (portrait with side bars, exact aspect, fill) keeps the 2026-12-17
+    arrangement: text top-left, snapshot stack bottom-left, photo shifted
+    right where the free space allows (rulings A+B). Paused adds its two lines
+    to the text block."""
     tw, th = target
     lines = path_lines(path, root) + [f'{index + 1}/{total}'] + info
     if paused:
@@ -983,20 +1057,29 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
     text_h = len(lines) * step
     text_w = int(max(font.getlength(l) for l in lines))  # int: feeds paste boxes
 
-    # The drawn photo's size decides the lift (Windows is fit-only; here fill
-    # covers the screen, which leaves the band no room - it rides the photo,
-    # ruling A).
+    # The drawn photo's size decides which arrangement runs: width-limited
+    # (touches both sides, black bars top and bottom) gets the bottom band;
+    # anything else keeps the 2026-12-17 stack + shift.
     if photo is not None:
         iw, ih = target if fill else fit_size(photo.size, target)
     else:
         iw, ih = 0, 0
-    box = map_layout(tw, th, text_w, text_h, pad) \
-        if maps and any(maps) and photo is not None else None
-    size = box[0] if box else 0
-    band_top = th - pad - max(text_h, size)
+    wide = photo is not None and not fill and iw == tw and ih < th
+    row_box = stack_box = None
+    if maps and any(maps) and photo is not None:
+        if wide:
+            row_box = map_layout_row(tw, th, text_w, text_h, pad)
+        else:
+            stack_box = map_layout_stack(tw, th, iw, ih, pad + text_h, pad)
+    size = row_box[0] if row_box else 0
+    photo_x = (tw - iw) // 2
     photo_y = (th - ih) // 2
-    if band_top - ih >= 0:
-        photo_y = min(photo_y, band_top - ih)
+    if wide:
+        band_top = th - pad - max(text_h, size)
+        if band_top - ih >= 0:
+            photo_y = min(photo_y, band_top - ih)
+    elif stack_box:
+        photo_x = stack_box[6]                      # ruling B right-shift
 
     canvas = Image.new('RGBA', target, (0, 0, 0, 255))
     if photo is not None:
@@ -1012,16 +1095,19 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
         else:
             nw, nh = iw, ih
             canvas.paste(photo.resize((nw, nh), resample_for(photo.size, (nw, nh))),
-                         ((tw - nw) // 2, photo_y))
+                         (photo_x, photo_y))
     # The shadow is drawn by stamping the text a few pixels off-centre, so the
     # offsets have to follow the font size or small text looks smudged.
     k = max(1, font.size // 20)
     offsets = ((k, k), (-k, k), (k, -k), (-k, -k), (0, k + 1))
-    # Bottom-left anchor: the last line's bottom sits at th - pad.
+    # Bottom-left anchor on the wide branch: the last line's bottom sits at
+    # th - pad; the 2026-12-17 arrangement keeps the block top-left.
     canvas = compose(canvas, lines, font, pad, offsets, (0, 0, 0, 215),
-                     y0=th - pad - text_h + 4)
-    if box:
-        compose_maps(canvas, maps, box)
+                     y0=th - pad - text_h + 4 if wide else None)
+    if row_box:
+        compose_maps_row(canvas, maps, row_box)
+    elif stack_box:
+        compose_maps_stack(canvas, maps, stack_box)
     if help_on:
         canvas = compose_help(canvas, HELP_LINES, font, pad, offsets, target)
     return canvas

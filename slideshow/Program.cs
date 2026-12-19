@@ -207,30 +207,42 @@ static class Program
         int step = fontPx + 4;
         int pad = Math.Max(8, fontPx / 3);
 
-        // Bottom-band layout (owner ruling 2026-12-19): text bottom-left, map
-        // squares as one row across the bottom right of the text, photo lifted
-        // until its bottom clears that band - but only when the free vertical
-        // space allows (a photo taller than the band stays centred and the
-        // band rides over it, ruling A). MapLayout runs before the photo is
-        // painted because the photo's y depends on it; Z-order unchanged - the
-        // photo still goes down first.
+        // Layout gate (owner ruling 2026-12-19, refined the same day): the
+        // bottom band (text bottom-left + snapshot row across the bottom +
+        // photo lifted clear of it) runs ONLY when the photo is width-limited
+        // - it touches both sides and leaves black bars top and bottom, so the
+        // band covers nothing; the photo lifts until its bottom clears the
+        // band, but only when the free vertical space allows. Every other
+        // photo (portrait with side bars, exact aspect) keeps the 2026-12-17
+        // arrangement: text top-left, stack bottom-left, photo shifted right
+        // where the free space allows (rulings A+B). Layout runs before the
+        // photo is painted because the photo's position depends on it;
+        // Z-order unchanged - the photo still goes down first.
         int textW = 0;
         foreach (var line in lines)
             textW = Math.Max(textW, TextRenderer.MeasureText(line, font).Width);
         int textH = lines.Count * step;
-        var box = default(MapBox);
-        int photoY = 0;
+        bool wide = false;
+        var rowBox = default(MapBoxRow);
+        var stackBox = default(MapBoxStack);
         if (currentImage != null && cw > 0 && ch > 0)
         {
             float scale = Math.Min((float)cw / currentImage.Width, (float)ch / currentImage.Height);
             int iw = (int)(currentImage.Width * scale);
             int ih = (int)(currentImage.Height * scale);
+            wide = iw == cw && ih < ch;
             int photoX = (cw - iw) / 2;
-            photoY = (ch - ih) / 2;
-            if (mapNear != null || mapMid != null || mapFar != null)
+            int photoY = (ch - ih) / 2;
+            bool hasMaps = mapNear != null || mapMid != null || mapFar != null;
+            if (hasMaps && wide)
             {
-                box = MapLayout(cw, ch, iw, ih, textW, textH);
-                photoY = box.PhotoY;
+                rowBox = MapLayoutRow(cw, ch, iw, ih, textW, textH);
+                photoY = rowBox.PhotoY;
+            }
+            else if (hasMaps)
+            {
+                stackBox = MapLayoutStack(cw, ch, iw, ih, pad + textH);
+                photoX = stackBox.PhotoX;
             }
             g.DrawImage(currentImage, photoX, photoY, iw, ih);
         }
@@ -242,9 +254,10 @@ static class Program
         using var fg = new SolidBrush(Color.White);
         int k = Math.Max(1, fontPx / 20);
         int[][] offsets = { new[] { k, k }, new[] { -k, k }, new[] { k, -k }, new[] { -k, -k }, new[] { 0, k + 1 } };
-        // Bottom-left anchor (ruling 2026-12-19): the last line's bottom sits
-        // at ch - pad; the +4 undoes the line-step slack so the block hugs pad.
-        int textY0 = ch - pad - textH + 4;
+        // Bottom-left anchor on the wide branch (ruling 2026-12-19): the last
+        // line's bottom sits at ch - pad; the +4 undoes the line-step slack so
+        // the block hugs pad. The 2026-12-17 arrangement keeps it top-left.
+        int textY0 = wide ? ch - pad - textH + 4 : pad;
         for (int i = 0; i < lines.Count; i++)
         {
             float y = textY0 + i * step;
@@ -253,20 +266,31 @@ static class Program
             g.DrawString(lines[i], font, fg, pad, y);
         }
 
-        // Location snapshots (owner ruling 2026-12-19): near / mid / far
-        // squares, a quarter of the screen height each, as ONE ROW across the
-        // bottom right of the text block; the photo was already lifted above
-        // them where the free space allowed (riding the image is fine where
-        // it doesn't, ruling A). Geometry is one pure function (MapLayout) -
-        // every branch provable, no window. A missing file (no GPS fix, or a
-        // uniform-area tier the generator refused) simply draws no box.
+        // Location snapshots: the wide branch paints the ROW (near/mid/far
+        // left to right after the text block, photo already lifted above it);
+        // every other photo paints the 2026-12-17 bottom-left STACK. Geometry
+        // is pure functions - every branch provable, no window. A missing file
+        // (no GPS fix, or a uniform-area tier the generator refused) simply
+        // draws no box.
         int gap = pad;
-        if (box.Count >= 1 && mapNear != null)
-            DrawMapSquare(g, mapNear, box.X0, box.Y, box.Size);
-        if (box.Count >= 2 && mapMid != null)
-            DrawMapSquare(g, mapMid, box.X0 + box.Size + gap, box.Y, box.Size);
-        if (box.Count >= 3 && mapFar != null)
-            DrawMapSquare(g, mapFar, box.X0 + 2 * (box.Size + gap), box.Y, box.Size);
+        if (wide)
+        {
+            if (rowBox.Count >= 1 && mapNear != null)
+                DrawMapSquare(g, mapNear, rowBox.X0, rowBox.Y, rowBox.Size);
+            if (rowBox.Count >= 2 && mapMid != null)
+                DrawMapSquare(g, mapMid, rowBox.X0 + rowBox.Size + gap, rowBox.Y, rowBox.Size);
+            if (rowBox.Count >= 3 && mapFar != null)
+                DrawMapSquare(g, mapFar, rowBox.X0 + 2 * (rowBox.Size + gap), rowBox.Y, rowBox.Size);
+        }
+        else
+        {
+            if (stackBox.Count >= 1 && mapNear != null)
+                DrawMapSquare(g, mapNear, stackBox.X, stackBox.NearY, stackBox.Size);
+            if (stackBox.Count >= 2 && mapMid != null)
+                DrawMapSquare(g, mapMid, stackBox.X, stackBox.MidY, stackBox.Size);
+            if (stackBox.Count >= 3 && mapFar != null)
+                DrawMapSquare(g, mapFar, stackBox.X, stackBox.FarY, stackBox.Size);
+        }
 
         if (helpOn)
         {
@@ -352,24 +376,26 @@ static class Program
         catch { }
     }
 
-    // Geometry for the snapshot squares (owner ruling 2026-12-19, superseding
-    // the 2026-12-17 lower-left stack + right-shift - this is the "future
-    // bottom-side box with the text moved left-bottom" the old comment parked):
-    // the overlay text sits bottom-left, the squares form ONE ROW across the
-    // bottom right of the text block, and the photo lifts until its bottom
-    // clears that band - but only when the free vertical space allows; a photo
-    // taller than the band stays centred and the band rides over it (ruling
-    // A). Pure and static - the harness proves every branch without a window.
-    // Everything in paint space (the space ch lives in), the same rule the
-    // overlay typography follows, so display scaling never double-applies.
-    // Ladder within the row: base ch/4, width-limited to the space right of
-    // the text; shrink-to-fit all three with floor ch/16, then drop far
-    // (mid+near), then near-only, then skip. MapBox.Count: 0 = skip, 1 =
-    // near only, 2 = mid+near, 3 = all three. MapBox.PhotoY: where the photo
-    // gets painted.
-    readonly record struct MapBox(int Size, int X0, int Y, int Count, int PhotoY);
+    // Geometry for the snapshot squares. Two arrangements behind one gate
+    // (owner ruling 2026-12-19, refined the same day): the ROW (text
+    // bottom-left, squares left-to-right across the bottom right of the text,
+    // photo lifted clear of the band when the free vertical space allows)
+    // runs ONLY when the photo is width-limited - it touches both sides and
+    // leaves black bars top and bottom, so the band covers nothing. Every
+    // other photo (portrait with side bars, exact aspect) keeps the
+    // 2026-12-17 STACK: text top-left, squares bottom-left three-deep, photo
+    // shifted right where the free space allows (rulings A+B). Pure and
+    // static - the harness proves every branch without a window. Everything
+    // in paint space (the space ch lives in), the same rule the overlay
+    // typography follows, so display scaling never double-applies. Ladder
+    // within each: base ch/4 (row also width-limited to the space right of
+    // the text); shrink-to-fit all three with floor ch/16, then drop far
+    // (mid+near), then near-only, then skip. Count: 0 = skip, 1 = near only,
+    // 2 = mid+near, 3 = all three.
+    readonly record struct MapBoxRow(int Size, int X0, int Y, int Count, int PhotoY);
+    readonly record struct MapBoxStack(int Size, int X, int NearY, int MidY, int FarY, int Count, int PhotoX);
 
-    static MapBox MapLayout(int cw, int ch, int iw, int ih, int textW, int textH)
+    static MapBoxRow MapLayoutRow(int cw, int ch, int iw, int ih, int textW, int textH)
     {
         int pad = Math.Max(8, Math.Max(12, ch / 80) / 3);  // overlay pad rule
         int gap = pad;
@@ -397,7 +423,7 @@ static class Program
             }
         }
         int centeredY = (ch - ih) / 2;
-        if (count == 0) return new MapBox(0, 0, 0, 0, centeredY);
+        if (count == 0) return new MapBoxRow(0, 0, 0, 0, centeredY);
         // One row across the bottom, bottom-anchored at pad, first square a
         // gap right of the text block. The photo lifts until its bottom
         // clears the band - the top of whichever is taller, text block or row
@@ -405,7 +431,62 @@ static class Program
         int y = ch - pad - size;
         int bandTop = ch - pad - Math.Max(textH, size);
         int photoY = bandTop - ih >= 0 ? Math.Min(centeredY, bandTop - ih) : centeredY;
-        return new MapBox(size, pad + textW + gap, y, count, photoY);
+        return new MapBoxRow(size, pad + textW + gap, y, count, photoY);
+    }
+
+    // The 2026-12-17 stack, verbatim: bottom-left three-deep, bottom-anchored
+    // at pad, bottom-to-top far/mid/near; ruling B shifts the photo right as
+    // far as the free right space allows.
+    static MapBoxStack MapLayoutStack(int cw, int ch, int iw, int ih, int textBottom)
+    {
+        int pad = Math.Max(8, Math.Max(12, ch / 80) / 3);  // overlay pad rule
+        int gap = pad;
+        int floor = ch / 16;                               // shrink-to-fit floor
+        int centered = (cw - iw) / 2;                      // photo x, unshifted
+        int s = Math.Min(ch / 4, cw - 2 * pad);            // quarter height per box
+        int size = 0, count = 0;
+        if (s >= floor)
+        {
+            int top = textBottom + gap;
+            int avail = ch - top - pad;
+            if (3 * s + 2 * gap <= avail) { size = s; count = 3; }
+            else
+            {
+                int s2 = (avail - 2 * gap) / 3;            // shrink to fit all three
+                if (s2 >= floor) { size = s2; count = 3; }
+                else
+                {
+                    int s3 = Math.Min(s, (avail - gap) / 2);  // drop far: mid+near
+                    if (s3 >= floor) { size = s3; count = 2; }
+                    else
+                    {
+                        int s4 = Math.Min(s, avail);        // near only
+                        if (s4 >= floor) { size = s4; count = 1; }
+                    }
+                }
+            }
+        }
+        if (count == 0) return new MapBoxStack(0, 0, 0, 0, 0, 0, centered);
+        int nearY, midY = 0, farY = 0;
+        if (count == 3)
+        {
+            farY = ch - pad - size;          // far square's bottom edge at ch - pad
+            midY = farY - gap - size;
+            nearY = midY - gap - size;
+        }
+        else if (count == 2)
+        {
+            midY = ch - pad - size;
+            nearY = midY - gap - size;
+        }
+        else
+        {
+            nearY = ch - pad - size;         // near only, same anchor
+        }
+        int want = pad + size + pad - centered;
+        int room = cw - iw - centered;
+        return new MapBoxStack(size, pad, nearY, midY, farY, count,
+            centered + Math.Min(Math.Max(0, want), room));
     }
 
     static void ApplyScreen()
