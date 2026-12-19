@@ -804,6 +804,12 @@ def get_exif_data(image_path):
         'copyright': '',
         'camera': '',
         'focal_length': '',
+        'aperture': '',
+        'shutter': '',
+        'iso': '',
+        'exposure_bias': '',
+        'lat': None,
+        'lon': None,
         'orientation': 1  # Default: no rotation needed
     }
     
@@ -844,6 +850,21 @@ def get_exif_data(image_path):
                     # If getexif() returns something without __len__, skip it
                     exif_dict = None
             
+            # Capture tags (shutter, aperture, ISO, focal length) live in the
+            # EXIF sub-IFD (34665 -> 0x8769), NOT the main IFD: reading them
+            # from the main IFD returns None on every iPhone/camera file, so
+            # the corner text showed empty fields (proven on the box
+            # 2026-12-19 against a real HEIC-converted JPEG). photoshow.py
+            # reads the sub-IFD with a flat fallback - mirror that here so all
+            # three readers agree.
+            sub_ifd = _exif_sub_ifd(img) if exif_dict else {}
+
+            def tag(t):
+                v = sub_ifd.get(t)
+                if v is None and exif_dict:
+                    v = exif_dict.get(t)
+                return v
+
             if exif_dict:
                 # Copyright (tag 33432)
                 copyright_tag = exif_dict.get(33432)
@@ -861,8 +882,8 @@ def get_exif_data(image_path):
                     exif_data['camera'] = str(make)
                 
                 # Focal length (tag 37386) and 35mm equiv (tag 42035)
-                focal_35 = exif_dict.get(42035)
-                focal = exif_dict.get(37386)
+                focal_35 = tag(42035)
+                focal = tag(37386)
                 
                 # Helper to convert EXIF fraction to float (IFDRational, tuple or number)
                 def parse_focal(val):
@@ -884,6 +905,43 @@ def get_exif_data(image_path):
                     exif_data['focal_length'] = f'{fl_35:.0f}mm (35mm equiv)'
                 elif fl is not None:
                     exif_data['focal_length'] = f'{fl:.0f}mm'
+
+                # Shutter / aperture / ISO / exposure bias - the SAME tags and
+                # output shapes as the Windows viewer's reader (parity
+                # 2026-12-19): 0x829A / 0x829D / 0x8827 / 0x9204. The page
+                # only carries what is embedded here, so the lightbox corner
+                # text mirrors the viewer's EXIF block line for line.
+                shutter_s = parse_focal(tag(33434))
+                if shutter_s and shutter_s > 0:
+                    exif_data['shutter'] = (
+                        '%g s' % shutter_s if shutter_s >= 1
+                        else '1/%g s' % round(1 / shutter_s))
+                fn = parse_focal(tag(33437))
+                if fn and fn > 0:
+                    exif_data['aperture'] = (
+                        ('f/%.1f' % fn).rstrip('0').rstrip('.'))
+                iso_v = tag(34855)
+                if isinstance(iso_v, (tuple, list)) and iso_v:
+                    iso_v = iso_v[0]
+                try:
+                    iso_v = int(iso_v)
+                except (TypeError, ValueError):
+                    iso_v = 0
+                if iso_v > 0:
+                    exif_data['iso'] = 'ISO %d' % iso_v
+                ev = parse_focal(tag(37380))
+                if ev is not None and abs(ev) > 0.01:
+                    exif_data['exposure_bias'] = '%+.1f EV' % ev
+
+                # GPS fix (decimal degrees) for the G key - shared helpers
+                # with the --maps snapshot path.
+                try:
+                    coords = gps_decimal(_gps_ifd(img))
+                except Exception:
+                    coords = None
+                if coords:
+                    exif_data['lat'] = round(coords[0], 6)
+                    exif_data['lon'] = round(coords[1], 6)
                 
                 # Orientation tag (tag 274) - critical for proper display
                 orientation = exif_dict.get(274, 1)
@@ -1514,6 +1572,47 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         .lightbox-mapstack img {
             display: block;
         }
+        .lightbox-infotext {
+            position: absolute;
+            top: 14px;
+            left: 14px;
+            z-index: 7;
+            max-width: 46%;
+            color: #fff;
+            font-size: 0.95em;
+            line-height: 1.5;
+            text-shadow: 0 1px 2px rgba(0,0,0,.95), 0 0 8px rgba(0,0,0,.55);
+            pointer-events: none;
+        }
+        .lightbox-status {
+            position: absolute;
+            top: 14px;
+            right: 14px;
+            z-index: 8;
+            display: none;
+            color: #fff;
+            font-size: 0.9em;
+            background: rgba(0,0,0,.55);
+            padding: 4px 10px;
+            border-radius: 4px;
+            pointer-events: none;
+        }
+        .lightbox-help {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 9;
+            display: none;
+            background: rgba(10,10,14,.92);
+            border: 1px solid rgba(255,255,255,.25);
+            border-radius: 8px;
+            padding: 18px 24px;
+            color: #eee;
+            font-size: 0.95em;
+            line-height: 1.7;
+            white-space: pre;
+        }
     '''
     map_js_block = '''
         // Location-snapshot overlay - viewer parity (stack arrangement).
@@ -1566,6 +1665,100 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             mapStack.innerHTML = '';
             lightboxImg.style.transform = '';
             lastMapImage = null;
+        }
+
+        // Viewer-parity extras (owner 2026-12-19: "as many features as
+        // possible from the Windows app, without too much bloat"): the
+        // corner info text (the Windows overlay text), the T/M/R/G/?-H
+        // keys, and a transient status toast. Kept lean on purpose -
+        // the pool JSON is the page's real weight, this block is ~3KB.
+        const infoTextEl = document.getElementById('lightbox-infotext');
+        const statusEl = document.getElementById('lightbox-status');
+        const helpEl = document.getElementById('lightbox-help');
+        let hideInfoText = false;
+        let hideMapTiles = false;
+        let helpOpen = false;
+        let lastInfoData = null;
+        let lastInfoCounter = '';
+        let statusTimer = null;
+
+        function showStatus(msg) {
+            statusEl.textContent = msg;
+            statusEl.style.display = 'block';
+            clearTimeout(statusTimer);
+            statusTimer = setTimeout(() => { statusEl.style.display = 'none'; }, 1600);
+        }
+
+        function updateInfoText(imageData, counter) {
+            lastInfoData = imageData || null;
+            lastInfoCounter = counter || '';
+            if (!imageData || hideInfoText) { infoTextEl.innerHTML = ''; return; }
+            const lines = [];
+            if (imageData.filename) lines.push(imageData.filename);
+            if (lastInfoCounter) lines.push(lastInfoCounter);
+            if (imageData.exif) {
+                try {
+                    const ex = JSON.parse(imageData.exif);
+                    if (ex.width && ex.height) lines.push(ex.width + '×' + ex.height);
+                    if (ex.filesize) lines.push(ex.filesize);
+                    if (ex.camera) lines.push(ex.camera);
+                    if (ex.focal_length) lines.push(ex.focal_length);
+                    if (ex.aperture) lines.push(ex.aperture);
+                    if (ex.shutter) lines.push(ex.shutter);
+                    if (ex.iso) lines.push(ex.iso);
+                    if (ex.exposure_bias) lines.push(ex.exposure_bias);
+                    if (ex.lat != null && ex.lon != null) lines.push('GPS');
+                } catch (e) { /* bad exif json: show the lines we have */ }
+            }
+            infoTextEl.innerHTML = lines.map(l => '<div>' + escapeHtml(l) + '</div>').join('');
+        }
+
+        helpEl.innerHTML = [
+            'SPACE  play / pause (slideshow)',
+            '← →   previous / next',
+            'T      overlay text on / off',
+            'M      map tiles on / off',
+            'R      pace: 4 or 8 seconds',
+            "G      the photo's GPS fix, on the map",
+            '?/H    this panel         ESC close'
+        ].join('<br>');
+
+        function toggleHelp() {
+            helpOpen = !helpOpen;
+            helpEl.style.display = helpOpen ? 'block' : 'none';
+        }
+
+        function toggleInfoText() {
+            hideInfoText = !hideInfoText;
+            updateInfoText(lastInfoData, lastInfoCounter);
+            showStatus(hideInfoText ? 'overlay text hidden' : 'overlay text shown');
+        }
+
+        function toggleMapTiles() {
+            hideMapTiles = !hideMapTiles;
+            if (hideMapTiles) {
+                hideMapStack();
+            } else {
+                const d = lastMapImage || lastInfoData;
+                if (d) updateMapStack(d);
+            }
+            showStatus(hideMapTiles ? 'map tiles hidden' : 'map tiles shown');
+        }
+
+        function cyclePace() {
+            slideshowPaceMs = slideshowPaceMs === 4000 ? 8000 : 4000;
+            showStatus((slideshowPaceMs / 1000) + ' s per slide');
+            if (slideshowInterval) resetSlideshowTimer();
+        }
+
+        function openGpsMap() {
+            if (!lastInfoData || !lastInfoData.exif) { showStatus('no GPS fix'); return; }
+            try {
+                const ex = JSON.parse(lastInfoData.exif);
+                if (ex.lat == null || ex.lon == null) { showStatus('no GPS fix'); return; }
+                window.open('https://www.openstreetmap.org/?mlat=' + ex.lat +
+                            '&mlon=' + ex.lon + '&zoom=15', '_blank', 'noopener');
+            } catch (e) { showStatus('no GPS fix'); }
         }
 
         async function updateMapStack(imageData) {
@@ -2413,6 +2606,9 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                 <img id="lightbox-img" src="" alt="">
             </div>
             <div class="lightbox-mapstack" id="lightbox-mapstack"></div>
+            <div class="lightbox-infotext" id="lightbox-infotext"></div>
+            <div class="lightbox-status" id="lightbox-status"></div>
+            <div class="lightbox-help" id="lightbox-help"></div>
             <div class="lightbox-filename" id="lightbox-filename"></div>
         </div>
     </div>
@@ -2460,7 +2656,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         let slideshowIndex = 0;
         let slideshowInterval = null;
         let slideshowPlaying = false;
-        const SLIDESHOW_INTERVAL_MS = 3000;
+        let slideshowPaceMs = 4000;  // R cycles 4000 <-> 8000 (Windows parity)
         
        // Sequential traversal state (depth-first)
          let currentDirPath = '';
@@ -2599,6 +2795,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             
             // Display filename at bottom
             lightboxFilename.textContent = imageData.filename || '';
+            updateInfoText(imageData, (index + 1) + ' / ' + imageList.length);
             
             // Set up click handler for full-res if available
             if (imageData.fullRes && imageData.fullRes !== imageData.full) {{
@@ -2884,6 +3081,8 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             updateSlideshowProgress();
             lightboxFilename.textContent = imageData.filename || '';
             updateMapStack(imageData);
+            updateInfoText(imageData, (slideshowIndex + 1) + ' / ' +
+                (currentMode === 'sequential' ? sequentialImageList.length : randomPool.length));
             lightboxExif.innerHTML = '';
             lightboxImg.removeAttribute('data-orientation');
             const hasFullRes = imageData.fullRes && imageData.fullRes !== imageData.full;
@@ -2986,10 +3185,10 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             
             slideshowInterval = setInterval(() => {{
                 elapsed += step;
-                const progress = Math.min((elapsed / SLIDESHOW_INTERVAL_MS) * 100, 100);
+                const progress = Math.min((elapsed / slideshowPaceMs) * 100, 100);
                 slideshowTimerBar.style.width = progress + '%';
                 
-                if (elapsed >= SLIDESHOW_INTERVAL_MS && slideshowPlaying) {{
+                if (elapsed >= slideshowPaceMs && slideshowPlaying) {{
                     slideshowNext();
                     elapsed = 0;
                 }}
@@ -3119,6 +3318,10 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             lightbox.classList.remove('landscape');
             document.body.style.overflow = '';
             hideMapStack();
+            helpOpen = false;
+            helpEl.style.display = 'none';
+            infoTextEl.innerHTML = '';
+            lastInfoData = null;
             setTimeout(() => {{
                 lightboxImg.src = '';
                 lastLightboxSrc = '';
@@ -3153,7 +3356,23 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             
             switch(e.key) {{
                 case 'Escape':
-                    closeLightbox();
+                    if (helpOpen) toggleHelp();
+                    else closeLightbox();
+                    break;
+                case 't': case 'T':
+                    toggleInfoText();
+                    break;
+                case 'm': case 'M':
+                    toggleMapTiles();
+                    break;
+                case 'r': case 'R':
+                    cyclePace();
+                    break;
+                case 'g': case 'G':
+                    openGpsMap();
+                    break;
+                case '?': case 'h': case 'H':
+                    toggleHelp();
                     break;
                 case 'ArrowLeft':
                     if (lightbox.classList.contains('slideshow-active')) {{
@@ -3363,6 +3582,19 @@ def _gps_ifd(im):
     except Exception:
         try:
             return (im._getexif() or {}).get(34853) or {}
+        except Exception:
+            return {}
+
+
+def _exif_sub_ifd(im):
+    """The EXIF sub-IFD (tag 34665 / 0x8769): where iPhone and camera files
+    keep the capture tags (shutter, aperture, ISO, focal length). Same shape
+    and fallback as _gps_ifd for Pillow versions without get_ifd."""
+    try:
+        return im.getexif().get_ifd(0x8769)
+    except Exception:
+        try:
+            return (im._getexif() or {}).get(34665) or {}
         except Exception:
             return {}
 
