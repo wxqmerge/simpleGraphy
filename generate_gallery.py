@@ -1522,7 +1522,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         // drop-far -> near-only -> skip; ruling-B right-shift capped at the
         // free right space; a missing tier file draws no box. The viewer's
         // width-limited bottom band is NOT mirrored: the lightbox bottom is
-        // occupied by caption/filename, so the stack always rides (ruling A).
+        // occupied by the filename, so the stack always rides (ruling A).
         const mapStack = document.getElementById('lightbox-mapstack');
         const mapTierCache = {};
         let mapReqSeq = 0;
@@ -1974,28 +1974,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             white-space: nowrap;
         }}
 
-        .caption {{
-            font-size: 0.9em;
-            color: #fff;
-            display: block;
-            padding: 4px 8px;
-            background: rgba(0, 0, 0, 0.5);
-            margin: 0 8px;
-            border-radius: 4px;
-            line-height: 1.3;
-            word-wrap: break-word;
-        }}
-
-        .lightbox-caption {{
-            text-align: center;
-            padding: 10px 20px;
-            color: #fff;
-            font-size: 1em;
-            line-height: 1.4;
-            background: rgba(0, 0, 0, 0.6);
-            z-index: 1002;
-        }}
-        
         /* Lightbox Modal */
         .lightbox {{
             display: none;
@@ -2222,13 +2200,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             z-index: 10001;
         }}
         .video-lightbox-close:hover {{ color: #4fc3f7; }}
-        .video-lightbox-caption {{
-            color: #eee;
-            margin-top: 15px;
-            font-size: 0.9em;
-            text-align: center;
-            max-width: 80vw;
-        }}
         .video-badge {{
             position: absolute;
             top: 8px; right: 8px;
@@ -2438,7 +2409,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                 <img id="lightbox-img" src="" alt="">
             </div>
             <div class="lightbox-mapstack" id="lightbox-mapstack"></div>
-            <div class="lightbox-caption" id="lightbox-caption"></div>
             <div class="lightbox-filename" id="lightbox-filename"></div>
         </div>
     </div>
@@ -2447,7 +2417,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
     <div class="video-lightbox" id="video-lightbox">
         <span class="video-lightbox-close">&times;</span>
         <video id="video-player" controls autoplay playsinline></video>
-        <div class="video-lightbox-caption" id="video-caption"></div>
     </div>
 
     <script>
@@ -2462,7 +2431,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         const lightbox = document.getElementById('lightbox');
         const lightboxImg = document.getElementById('lightbox-img');
         const lightboxExif = document.getElementById('lightbox-exif');
-        const lightboxCaption = document.getElementById('lightbox-caption');
         const lightboxFilename = document.getElementById('lightbox-filename');
         const closeBtn = document.querySelector('.lightbox-close');
         const prevBtn = document.getElementById('prev-btn');
@@ -2525,7 +2493,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             fullRes: img.getAttribute('data-full-res'),
             exif: img.getAttribute('data-exif'),
             filename: img.alt || '',
-            caption: img.getAttribute('data-caption') || '',
             thumb: img.getAttribute('src') || ''
         }}));
         
@@ -2626,14 +2593,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                 lightboxImg.removeAttribute('data-orientation');
             }}
             
-            // Display caption
-            if (imageData.caption) {{
-                lightboxCaption.textContent = imageData.caption;
-                lightboxCaption.style.display = '';
-            }} else {{
-                lightboxCaption.style.display = 'none';
-            }}
-
             // Display filename at bottom
             lightboxFilename.textContent = imageData.filename || '';
             
@@ -2950,14 +2909,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             slideshowControls.style.display = 'flex';
             document.body.style.overflow = 'hidden';
 
-            // Set caption
-            if (imageData.caption) {{
-                lightboxCaption.textContent = imageData.caption;
-                lightboxCaption.style.display = '';
-            }} else {{
-                lightboxCaption.style.display = 'none';
-            }}
-
             const newSrc = imageData.full;
             if (lastSlideshowSrc === newSrc && lightboxImg.naturalWidth) {{
                 showSlideshowFrame(imageData);
@@ -3072,13 +3023,10 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         // Video lightbox
         const videoLightbox = document.getElementById('video-lightbox');
         const videoPlayer = document.getElementById('video-player');
-        const videoCaption = document.getElementById('video-caption');
         const videoCloseBtn = document.querySelector('.video-lightbox-close');
 
-        function openVideoLightbox(src, caption) {{
+        function openVideoLightbox(src) {{
             videoPlayer.src = src;
-            videoCaption.textContent = caption || '';
-            videoCaption.style.display = caption ? '' : 'none';
             videoLightbox.classList.add('active');
             document.body.style.overflow = 'hidden';
             videoPlayer.play().catch(() => {{}});
@@ -3097,7 +3045,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             img.addEventListener('click', (e) => {{
                 e.preventDefault();
                 e.stopPropagation();
-                openVideoLightbox(img.getAttribute('data-video'), img.getAttribute('data-caption') || '');
+                openVideoLightbox(img.getAttribute('data-video'));
             }});
         }});
 
