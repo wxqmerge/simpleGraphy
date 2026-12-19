@@ -14,10 +14,16 @@ warning so it can be fixed by hand - 2026-12-15 audit: this tool used to
 delete covers with unparseable content, contradicting the never-auto-delete
 rule) and retired .caption sidecars. Both may sit inside .thumbs/ now.
 
+PREVIEW IS THE DEFAULT (2026-12-19 audit: deletion used to need no flag at
+all, inverting the repo's "deletion tools preview unless told to apply"
+rule). Nothing is removed unless --apply is given.
+
 Usage:
-    python cleanup_gallery.py galleries/
-    python cleanup_gallery.py galleries/ --dry-run   # Preview only
-    python cleanup_gallery.py galleries/ --all        # Remove all generated files
+    python cleanup_gallery.py galleries/              # Preview orphans
+    python cleanup_gallery.py galleries/ --apply      # Actually delete them
+    python cleanup_gallery.py galleries/ --dry-run    # Same preview, explicit
+    python cleanup_gallery.py galleries/ --all        # Preview removing everything
+    python cleanup_gallery.py galleries/ --all --apply # Remove all generated files
 """
 
 import argparse
@@ -123,57 +129,52 @@ def collect_expected(dirpath):
             'unknown_dir_thumbs': unknown_dir_thumbs, 'source_count': source_count}
 
 
+# Suffixes of every file the generator owns in .thumbs/ - the single list the
+# orphan scanners and the --all sweep both key off (2026-12-19 audit: the
+# three scanners were near-identical copies that had already drifted).
+_MAP_SUFFIXES = ('_map_near.jpg', '_map_mid.jpg', '_map_far.jpg')
+DERIVED_SUFFIXES = ('_thumb.jpg', '_LR.jpg') + _MAP_SUFFIXES
+
+
+def _scan_orphans(directory, suffixes, expected_set, keep_suffixes=()):
+    """Files in `directory` matching `suffixes` whose names the generator no
+    longer owns (not in `expected_set`). Names ending in `keep_suffixes` are
+    always spared (the dir-thumb guard). A scan failure is never evidence of
+    orphanhood: it returns [] after warning."""
+    orphans = []
+    try:
+        for entry in os.scandir(directory):
+            name = entry.name
+            if not entry.is_file() or not name.endswith(suffixes):
+                continue
+            if name in expected_set:
+                continue
+            if name.endswith(keep_suffixes):
+                continue
+            orphans.append(entry.path)
+    except (PermissionError, OSError) as e:
+        print(f"  [WARN] Error scanning {directory}: {e}")
+        return []
+    return orphans
+
+
 def cleanup_thumbs(thumbs_dir, expected):
     """Return orphaned thumbnails (names not owned by the generator anymore)."""
-    deleted = []
-    try:
-        for entry in os.scandir(thumbs_dir):
-            if not (entry.is_file() and entry.name.endswith('_thumb.jpg')):
-                continue
-            if entry.name in expected['thumbs']:
-                continue
-            if entry.name.endswith('_dir_thumb.jpg') and expected['unknown_dir_thumbs']:
-                continue
-            deleted.append(entry.path)
-    except (PermissionError, OSError) as e:
-        # Scan failure is not evidence of orphanhood
-        print(f"  [WARN] Error scanning {thumbs_dir}: {e}")
-        return []
-    return deleted
+    keep = ('_dir_thumb.jpg',) if expected['unknown_dir_thumbs'] else ()
+    return _scan_orphans(thumbs_dir, ('_thumb.jpg',), expected['thumbs'], keep)
 
 
 def cleanup_lr(lr_dir, expected):
     """Return orphaned LR files. Location-agnostic: filters by _LR.jpg name,
     and LRs live in .thumbs/ since the layout move."""
-    deleted = []
-    try:
-        for entry in os.scandir(lr_dir):
-            if entry.is_file() and entry.name.endswith('_LR.jpg'):
-                if entry.name not in expected['lr']:
-                    deleted.append(entry.path)
-    except (PermissionError, OSError) as e:
-        print(f"  [WARN] Error scanning {lr_dir}: {e}")
-        return []
-    return deleted
+    return _scan_orphans(lr_dir, ('_LR.jpg',), expected['lr'])
 
 
 def cleanup_maps(thumbs_dir, expected):
     """Return orphaned location-snapshot files (<key>_map_near/mid/far.jpg).
     Superset rule from collect_expected: a map is expected for every image,
     so a map is orphaned exactly when its source image is gone."""
-    deleted = []
-    try:
-        for entry in os.scandir(thumbs_dir):
-            if not entry.is_file():
-                continue
-            if not (entry.name.endswith('_map_near.jpg') or entry.name.endswith('_map_mid.jpg') or entry.name.endswith('_map_far.jpg')):
-                continue
-            if entry.name not in expected['maps']:
-                deleted.append(entry.path)
-    except (PermissionError, OSError) as e:
-        print(f"  [WARN] Error scanning {thumbs_dir}: {e}")
-        return []
-    return deleted
+    return _scan_orphans(thumbs_dir, _MAP_SUFFIXES, expected['maps'])
 
 
 def find_broken_covers(dirpath):
@@ -207,10 +208,13 @@ def main():
         description='Remove orphaned generated files (thumbnails, LRs) from galleries.',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
+Preview is the default - nothing is deleted without --apply.
+
 Examples:
-  python cleanup_gallery.py galleries/           # Delete orphaned files
-  python cleanup_gallery.py galleries/ --dry-run # Preview what would be deleted
-  python cleanup_gallery.py galleries/ --all     # Remove all generated files
+  python cleanup_gallery.py galleries/               # Preview orphaned files
+  python cleanup_gallery.py galleries/ --apply       # Delete them
+  python cleanup_gallery.py galleries/ --all         # Preview removing everything
+  python cleanup_gallery.py galleries/ --all --apply # Remove all generated files
 """
     )
     
@@ -224,7 +228,14 @@ Examples:
     parser.add_argument(
         '--dry-run', '-n',
         action='store_true',
-        help='Preview deletions without actually deleting'
+        help='Preview deletions without actually deleting (the default; kept '
+             'for explicitness and backwards compatibility)'
+    )
+    
+    parser.add_argument(
+        '--apply',
+        action='store_true',
+        help='Actually delete (without this flag the run only previews)'
     )
     
     parser.add_argument(
@@ -236,10 +247,13 @@ Examples:
     parser.add_argument(
         '--all',
         action='store_true',
-        help='Remove ALL generated files (user content in .thumbs/ is spared)'
+        help='Remove ALL generated files (user content in .thumbs/ is spared; '
+             'add --apply to actually delete)'
     )
     
     args = parser.parse_args()
+    if args.dry_run and args.apply:
+        parser.error('--dry-run and --apply are mutually exclusive')
     root_path = Path(args.root).resolve()
     
     if not root_path.is_dir():
@@ -247,7 +261,7 @@ Examples:
         return 1
     
     if args.all:
-        return cleanup_all(root_path, args.dry_run)
+        return cleanup_all(root_path, dry_run=not args.apply)
     
     # Original orphan cleanup mode
     total_source_files = 0
@@ -265,15 +279,14 @@ Examples:
     print(f"Scanning: {root_path}")
     print("-" * 60)
     
-    # Walk through all directories
+    # Walk through all directories. Dot dirs are pruned rather than skipped
+    # after the fact: they were never processed anyway, and descending into
+    # .git/objects just to discard every child is wasted work (2026-12-19
+    # audit). The root itself ('.') is not a dot dir NAME and is processed.
     for dirpath, dirnames, filenames in os.walk(root_path):
+        dirnames[:] = [d for d in dirnames if not d.startswith('.')]
         current_path = Path(dirpath)
         rel_path = current_path.relative_to(root_path)
-        
-        # Skip hidden directories - but the root itself ('.' is not a
-        # directory NAME; skipping it left the root's own assets unprocessed)
-        if any(part.startswith('.') for part in rel_path.parts if part != '.'):
-            continue
 
         # Compute expected generated assets (None = scan failed, never delete)
         expected = collect_expected(current_path)
@@ -302,8 +315,10 @@ Examples:
                 total_maps_found += map_count
                 if args.verbose and (thumb_count or lr_count or map_count):
                     print(f"    .thumbs/: {thumb_count} thumbnail(s), {lr_count} LR file(s), {map_count} snapshot(s)")
-            except (PermissionError, OSError):
-                pass
+            except (PermissionError, OSError) as e:
+                # Every other scan-failure site in this file warns; silent
+                # under-reporting here was the odd one out (2026-12-19 audit)
+                print(f"  [WARN] Error counting {thumbs_dir}: {e}")
             
             if orphaned_thumbs:
                 thumb_paths = [str(Path(p).relative_to(root_path)) for p in orphaned_thumbs]
@@ -365,71 +380,48 @@ Examples:
     print(f"  Legacy .lr dirs: {total_legacy_lr_dirs} (reported only - migrate_layout.py or --all)")
     print(f"  Total size to free: {total_bytes_freed / 1024 / 1024:.2f} MB")
     
-    if args.dry_run:
-        print("\n[Dry run - no files deleted]")
+    if not args.apply:
+        print("\n[Preview - nothing deleted; rerun with --apply to delete]")
         return 0
     
     # Delete orphaned files
     print("\nDeleting orphaned files...")
     
-    deleted_thumbs = 0
-    deleted_lr = 0
-    deleted_maps = 0
+    deleted = {'thumb': 0, 'LR': 0, 'map': 0}
     deleted_bytes = 0
     
     for dirpath, dirnames, filenames in os.walk(root_path):
+        # Same dot-dir pruning as the preview walk - the two walks must agree
+        # on scope (2026-12-19 audit)
+        dirnames[:] = [d for d in dirnames if not d.startswith('.')]
         current_path = Path(dirpath)
-        rel_path = current_path.relative_to(root_path)
         
-        if any(part.startswith('.') for part in rel_path.parts if part != '.'):
-            continue
-
         expected = collect_expected(current_path)
         if expected is None:
             # Could not scan sources - delete nothing in this directory
             continue
         
-        # Delete orphaned thumbnails
+        # Delete orphaned derived files (thumbnails, LRs, location snapshots)
         thumbs_dir = current_path / '.thumbs'
         if thumbs_dir.is_dir():
-            for thumb_path in cleanup_thumbs(thumbs_dir, expected):
-                try:
-                    size = os.path.getsize(thumb_path)
-                    os.remove(thumb_path)
-                    deleted_thumbs += 1
-                    deleted_bytes += size
-                except OSError as e:
-                    print(f"  [ERROR] Failed to delete {thumb_path}: {e}")
-        
-        # Delete orphaned LR files (they live in .thumbs/ now)
-        if thumbs_dir.is_dir():
-            for lr_path in cleanup_lr(thumbs_dir, expected):
-                try:
-                    size = os.path.getsize(lr_path)
-                    os.remove(lr_path)
-                    deleted_lr += 1
-                    deleted_bytes += size
-                except OSError as e:
-                    print(f"  [ERROR] Failed to delete {lr_path}: {e}")
-        
-        # Delete orphaned location snapshots (superset rule: a map is
-        # expected for every image, so orphan == its source is gone)
-        if thumbs_dir.is_dir():
-            for map_path in cleanup_maps(thumbs_dir, expected):
-                try:
-                    size = os.path.getsize(map_path)
-                    os.remove(map_path)
-                    deleted_maps += 1
-                    deleted_bytes += size
-                except OSError as e:
-                    print(f"  [ERROR] Failed to delete {map_path}: {e}")
+            for paths, kind in ((cleanup_thumbs(thumbs_dir, expected), 'thumb'),
+                                (cleanup_lr(thumbs_dir, expected), 'LR'),
+                                (cleanup_maps(thumbs_dir, expected), 'map')):
+                for path in paths:
+                    try:
+                        size = os.path.getsize(path)
+                        os.remove(path)
+                        deleted[kind] += 1
+                        deleted_bytes += size
+                    except OSError as e:
+                        print(f"  [ERROR] Failed to delete {path}: {e}")
         
         # .folder_cover is never deleted here - see find_broken_covers.
 
     print("\nDone! Deleted:")
-    print(f"  - {deleted_thumbs} thumbnail(s)")
-    print(f"  - {deleted_lr} LR file(s)")
-    print(f"  - {deleted_maps} location snapshot(s)")
+    print(f"  - {deleted['thumb']} thumbnail(s)")
+    print(f"  - {deleted['LR']} LR file(s)")
+    print(f"  - {deleted['map']} location snapshot(s)")
     print(f"  - Freed {deleted_bytes / 1024 / 1024:.2f} MB")
     
     return 0
@@ -449,10 +441,13 @@ def cleanup_all(root_path, dry_run=False):
         current_path = Path(dirpath)
         rel_path = current_path.relative_to(root_path)
         
-        # Skip hidden directories (except .git which we don't touch; the root
-        # itself is '.' and is a directory to process, not one to skip)
-        if any(part.startswith('.') and part not in {'.git'}
-               for part in rel_path.parts if part != '.'):
+        # Skip hidden directories - .git included. (The old comment claimed
+        # .git was not touched while the code let the walk descend into it;
+        # 2026-12-19 audit. Pruning instead of skipping also stops the walk
+        # entering .git/objects at all.) The root itself is '.' - a directory
+        # to process, not one to skip.
+        dirnames[:] = [d for d in dirnames if not d.startswith('.')]
+        if any(part.startswith('.') for part in rel_path.parts if part != '.'):
             continue
         
         # Remove index.html files (only ones we generated, never hand-authored pages)
@@ -473,8 +468,12 @@ def cleanup_all(root_path, dry_run=False):
                 print(f"  [ERROR] Failed to delete {html_file}: {e}")
         
         # Remove generated files from .thumbs/ - sparing user content that
-        # may live there now: .folder_cover choices and retired .caption
-        # sidecars are never auto-deleted, wherever they sit.
+        # may live there now. Only names the generator can own (DERIVED_
+        # SUFFIXES) are deleted; anything else - .folder_cover choices,
+        # retired .caption sidecars, or a file dropped in by hand - is
+        # reported and spared (2026-12-19 audit: --all used to delete
+        # everything except exactly two patterns, contradicting its own
+        # "user content in .thumbs/ is spared" help text).
         thumbs_dir = current_path / '.thumbs'
         if thumbs_dir.is_dir():
             try:
@@ -483,21 +482,28 @@ def cleanup_all(root_path, dry_run=False):
                 for entry in os.scandir(thumbs_dir):
                     if not entry.is_file():
                         continue  # unexpected subdirs inside .thumbs: left untouched
-                    if entry.name == '.folder_cover' or entry.name.endswith('.caption'):
+                    if not entry.name.endswith(DERIVED_SUFFIXES):
                         spared.append(entry.name)
                         continue
                     size = os.path.getsize(entry.path)
                     if not dry_run:
                         os.remove(entry.path)
                     freed += size
-                if not dry_run and not spared:
+                # Drop the directory only when it is provably empty after the
+                # sweep (spared user content or stray subdirs keep it alive),
+                # and only list it as removed when that actually happened.
+                dir_removed = dry_run
+                if not dry_run:
                     try:
-                        thumbs_dir.rmdir()  # emptied completely - drop the dir too
+                        if not any(True for _ in os.scandir(thumbs_dir)):
+                            thumbs_dir.rmdir()
+                            dir_removed = True
                     except OSError:
                         pass
                 if spared:
                     print(f"  [KEEP] {rel_path}/.thumbs/: user content spared - {spared}")
-                deleted_dirs.append((thumbs_dir, freed))
+                if dir_removed:
+                    deleted_dirs.append((thumbs_dir, freed))
                 total_freed += freed
             except OSError as e:
                 print(f"  [ERROR] Failed to clean {thumbs_dir}: {e}")

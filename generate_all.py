@@ -64,10 +64,9 @@ def log(msg):
 def base_hints(base, pattern):
     """A one-line hint naming the other plausible bases that do hold directories
     matching `pattern`, or '' when there is nothing useful to suggest."""
-    try:
-        here = base.resolve()
-    except OSError:
-        here = None
+    # resolve() with the default strict=False never raises on a missing base
+    # (the old try/except handler was unreachable - 2026-12-19 audit)
+    here = base.resolve()
     hits, seen = [], set()
     for cand in ALT_BASES:
         p = Path(cand)
@@ -101,7 +100,7 @@ def find_script(explicit):
     candidates = []
     here = Path(__file__).resolve().parent / 'generate_gallery.py'
     candidates.append(here)
-    candidates.extend(Path(c) for c in SCRIPT_CANDIDATES if c)
+    candidates.extend(Path(c) for c in SCRIPT_CANDIDATES)
     env = os.environ.get('GALLERY_SCRIPT')
     if env:
         candidates.insert(0, Path(env))
@@ -195,7 +194,11 @@ def main():
                         help=f'Glob for subdirectories (default: {DEFAULT_PATTERN})')
     parser.add_argument('--script', default=None,
                         help='Path to generate_gallery.py (default: auto-detect)')
-    parser.add_argument('--only', nargs='*', metavar='NAME',
+    # nargs='+' so a value-less --only is an argparse error: with '*' an
+    # empty list is falsy and the run silently falls through to the full
+    # pattern scan - a scope-narrowing flag that silently broadens (the same
+    # trap cleanup_all.py had; 2026-12-19 audit)
+    parser.add_argument('--only', nargs='+', metavar='NAME',
                         help='Process only these directory names')
     parser.add_argument('--exclude', nargs='*', metavar='PATTERN',
                         help='Skip directories matching these glob patterns')

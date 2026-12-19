@@ -27,7 +27,15 @@ class Installer
             return 1;
         }
 
-        string bin = Path.Combine(Environment.GetEnvironmentVariable("USERPROFILE"), "bin");
+        string userProfile = Environment.GetEnvironmentVariable("USERPROFILE");
+        if (string.IsNullOrEmpty(userProfile))
+        {
+            // Path.Combine(null, ...) used to throw ArgumentNullException
+            // before any output (2026-12-19 audit)
+            Console.WriteLine("FAIL USERPROFILE is not set - cannot determine install target");
+            return 2;
+        }
+        string bin = Path.Combine(userProfile, "bin");
         string sendto = Environment.GetFolderPath(Environment.SpecialFolder.SendTo);
         Directory.CreateDirectory(bin);
         Directory.CreateDirectory(sendto);
@@ -230,8 +238,19 @@ class Installer
                 {
                     if (e.FullName.EndsWith("/")) continue;
                     string name = e.FullName.Replace('\\', '/');
-                    int slash = name.IndexOf('/');
-                    if (slash >= 0) name = name.Substring(slash + 1);
+                    // Wrapper-folder handling (2026-12-19 audit): strip the
+                    // first path segment only when the entry is not already
+                    // at the expected level. The old code stripped blindly,
+                    // so a FLAT zip (entries beginning exiftool_files/ or the
+                    // exe at the root) had its prefix removed, matched
+                    // nothing, and extracted 0 files while still printing OK.
+                    int marker = name.IndexOf("exiftool_files/", StringComparison.Ordinal);
+                    if (marker > 0) name = name.Substring(marker);
+                    else if (marker < 0)
+                    {
+                        int slash = name.IndexOf('/');
+                        if (slash >= 0) name = name.Substring(slash + 1);
+                    }
                     if (name == "exiftool(-k).exe") name = "exiftool.exe";
                     else if (!name.StartsWith("exiftool_files/")) continue;
 
@@ -253,6 +272,15 @@ class Installer
                     e.ExtractToFile(dest, true);
                     count++;
                 }
+            }
+            if (count == 0)
+            {
+                // A zip that yielded nothing is not an OK (2026-12-19 audit:
+                // the old code printed a success line with "0 files")
+                Console.WriteLine("FAIL " + Path.GetFileName(zipPath) +
+                    " contains no exiftool files");
+                fail++;
+                return 0;
             }
             Console.WriteLine("OK   " + Path.Combine(bin, "exiftool.exe") +
                 "   (" + count + " files from " + Path.GetFileName(zipPath) + ")");

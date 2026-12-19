@@ -11,7 +11,10 @@ if (-not $OutFile) { $OutFile = Join-Path $root 'install.exe' }
 
 $cs = Get-Content -Raw -LiteralPath (Join-Path $root 'install.cs')
 
-$tmpCs = Join-Path $env:TEMP 'simpleGraphy_install_src.cs'
+# Random per-run temp names (2026-12-19 audit): the old fixed names were a
+# write-then-execute hand-off through predictable paths.
+$suffix = [IO.Path]::GetRandomFileName()
+$tmpCs = Join-Path $env:TEMP ("simpleGraphy_install_src_" + $suffix + ".cs")
 Set-Content -LiteralPath $tmpCs -Value $cs -Encoding UTF8
 
 $runner = @'
@@ -25,7 +28,7 @@ if (-not (Test-Path -LiteralPath '__EXE__')) { throw 'compiler produced no outpu
 $runner = $runner.Replace('__CS__', $tmpCs.Replace("'", "''"))
 $runner = $runner.Replace('__EXE__', $OutFile.Replace("'", "''"))
 
-$runnerTmp = Join-Path $env:TEMP 'simpleGraphy_install_build.ps1'
+$runnerTmp = Join-Path $env:TEMP ("simpleGraphy_install_build_" + $suffix + ".ps1")
 Set-Content -LiteralPath $runnerTmp -Value $runner -Encoding UTF8
 
 $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'

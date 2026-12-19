@@ -9,21 +9,25 @@ DocumentRoot /data/www, which /var/www is a symlink to, so the default finds
 those site dirs too. When the configured base holds nothing matching, the run
 names the base that does rather than reporting zero.
 
-For each matching directory it runs cleanup_gallery.py in place, removing
-orphaned .thumbs/.lr assets (and, after the asset-naming migration, all
-legacy stem-named files). Failures are logged and the run continues; exit
-code is non-zero if any directory failed.
+For each matching directory it runs cleanup_gallery.py in place, reporting
+orphaned .thumbs/.lr assets. PREVIEW IS THE DEFAULT (2026-12-19 audit: the
+bare run used to delete, against the repo's "deletion tools preview unless
+told to apply" rule) - pass --apply for real deletion. Failures are logged
+and the run continues; exit code is non-zero if any directory failed.
 
 Examples (on the server):
-  python3 cleanup_all.py --dry-run               # preview all sites
-  python3 cleanup_all.py                         # clean all sites
+  python3 cleanup_all.py                         # preview all sites
+  python3 cleanup_all.py --apply                 # actually clean all sites
+  python3 cleanup_all.py --dry-run               # preview (explicit)
   python3 cleanup_all.py --base /data/www        # name the DocumentRoot directly
   python3 cleanup_all.py --base /var/www/html    # a stock box's document root
   python3 cleanup_all.py --only www_daa          # just one
   python3 cleanup_all.py --exclude www_sothh     # everything except
-  python3 cleanup_all.py -- --all                # remove ALL generated files
+  python3 cleanup_all.py -- --all --apply        # remove ALL generated files
 
-Cron (after the generation job):
+Cron (after the generation job) - nightly PREVIEW by default, so the log
+fills with what would be deleted and nothing is removed unattended; add
+--apply only when unattended deletion is wanted:
   45 1 * * * cd /var/www && /usr/bin/python3 cleanup_all.py >> /var/www/gallery_clean_cron.log 2>&1
 """
 
@@ -62,10 +66,9 @@ def log(msg):
 def base_hints(base, pattern):
     """A one-line hint naming the other plausible bases that do hold directories
     matching `pattern`, or '' when there is nothing useful to suggest."""
-    try:
-        here = base.resolve()
-    except OSError:
-        here = None
+    # resolve() with the default strict=False never raises on a missing base
+    # (the old try/except handler was unreachable - 2026-12-19 audit)
+    here = base.resolve()
     hits, seen = [], set()
     for cand in ALT_BASES:
         p = Path(cand)
@@ -97,7 +100,7 @@ def find_script(explicit):
             return p
         sys.exit(f'ERROR: cleanup_gallery.py not found at {explicit}')
     candidates = [Path(__file__).resolve().parent / 'cleanup_gallery.py']
-    candidates.extend(Path(c) for c in SCRIPT_CANDIDATES if c)
+    candidates.extend(Path(c) for c in SCRIPT_CANDIDATES)
     env = os.environ.get('CLEANUP_SCRIPT')
     if env:
         candidates.insert(0, Path(env))
@@ -141,7 +144,7 @@ def main():
     parser = argparse.ArgumentParser(
         description='Run cleanup_gallery.py over every www_* directory.',
         epilog='Flags after -- are passed through to cleanup_gallery.py '
-               '(e.g. -- --all or -- --verbose)')
+               '(e.g. -- --all --apply or -- --verbose)')
     parser.add_argument('--base', default=os.environ.get(ENV_BASE, DEFAULT_BASE),
                         help=f'Base directory to scan (default: {DEFAULT_BASE}, '
                              f'or ${ENV_BASE})')
@@ -149,12 +152,20 @@ def main():
                         help=f'Glob for subdirectories (default: {DEFAULT_PATTERN})')
     parser.add_argument('--script', default=None,
                         help='Path to cleanup_gallery.py (default: auto-detect)')
-    parser.add_argument('--only', nargs='*', metavar='NAME',
+    # nargs='+' so a value-less --only is an argparse error: with '*' an
+    # empty list is falsy and the run silently fell through to the full
+    # pattern scan - a scope-narrowing flag that silently broadened, on a
+    # deletion tool (2026-12-19 audit)
+    parser.add_argument('--only', nargs='+', metavar='NAME',
                         help='Process only these directory names')
     parser.add_argument('--exclude', nargs='*', metavar='PATTERN',
                         help='Skip directories matching these glob patterns')
     parser.add_argument('--dry-run', '-n', action='store_true',
-                        help='Forward --dry-run to cleanup_gallery.py (and list targets)')
+                        help='Forward --dry-run to cleanup_gallery.py (the '
+                             'default is preview anyway; explicit is fine)')
+    parser.add_argument('--apply', action='store_true',
+                        help='Forward --apply to cleanup_gallery.py (actually '
+                             'delete; without it every site is preview only)')
     parser.add_argument('--all', action='store_true',
                         help='Pass --all to cleanup_gallery.py (remove all generated files)')
     parser.add_argument('--verbose', '-v', action='store_true',
@@ -170,6 +181,8 @@ def main():
 
     if args.dry_run:
         passthrough.append('--dry-run')
+    if args.apply:
+        passthrough.append('--apply')
     if args.all:
         passthrough.append('--all')
     if args.verbose:
@@ -206,11 +219,9 @@ def main():
     log(f'cleanup_all: {len(targets)} director'
         f'{"y" if len(targets) == 1 else "ies"} under {base} | script={script}')
 
-    # cleanup_gallery.py prints its own dry-run plan per directory when --dry-run
-    # is passed through, so nothing extra is needed here.
-    for t in targets:
-        if not t.is_dir():
-            log(f'SKIP {t.name}: not a directory')
+    # (The old pre-loop that logged "SKIP ... not a directory" was redundant:
+    # the main loop below records non-dirs as 'missing' anyway - 2026-12-19
+    # audit. cleanup_gallery.py prints its own plan per directory.)
 
     results = []
     for t in targets:

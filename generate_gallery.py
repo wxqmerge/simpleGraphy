@@ -53,6 +53,12 @@ Image.MAX_IMAGE_PIXELS = 500_000_000
 # defensive spirit as the HEIF/exif guards below).
 _LANCZOS = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS')
 
+# Same story for the transpose constants (Image.Transpose enum landed in
+# Pillow 9.1.0; 9.0.1 only has the top-level names). Without this shim every
+# EXIF orientation 2-8 photo - i.e. every iPhone photo - fails thumbnail and
+# LR generation on the gallery box with AttributeError.
+_TRANSPOSE = getattr(Image, 'Transpose', Image)
+
 
 # Register HEIF support if available
 try:
@@ -117,6 +123,19 @@ def mark_hidden(path):
         kernel32.SetFileAttributesW(str(path), attrs | 0x00000002)  # FILE_ATTRIBUTE_HIDDEN
     except (OSError, AttributeError):
         pass
+
+
+def write_folder_cover(dirpath, rel):
+    """Write <dirpath>/.thumbs/.folder_cover holding the image path rel
+    (relative to dirpath, '/'-separated). Single write site for all three
+    cover writers (ensure_folder_cover / auto_select_covers / apply_covers -
+    2026-12-19 audit: the makedirs+mark_hidden+write block was triplicated).
+    Raises OSError on failure; callers own the messaging."""
+    thumbs_dir = os.path.join(dirpath, '.thumbs')
+    os.makedirs(thumbs_dir, exist_ok=True)
+    mark_hidden(thumbs_dir)
+    with open(os.path.join(thumbs_dir, '.folder_cover'), 'w', encoding='utf-8') as f:
+        f.write(rel)
 
 
 def parse_args():
@@ -277,34 +296,66 @@ Output Structure:
     return parser.parse_args()
 
 
+def _scan_dir(directory, want_file=None, want_dir=None):
+    """One scandir pass for every directory-listing helper (2026-12-19 audit:
+    the copies had drifted - some warned on errors, some swallowed them, one
+    caught only PermissionError). Returns (paths, error) where error is None
+    on success or the OSError that stopped the scan; callers decide whether
+    an error is worth a message. want_file/want_dir take an entry and return
+    bool; at least one must be given."""
+    try:
+        result = []
+        for entry in os.scandir(directory):
+            if entry.is_file() and want_file is not None and want_file(entry):
+                result.append(entry.path)
+            elif entry.is_dir() and want_dir is not None and want_dir(entry):
+                result.append(entry.path)
+        return result, None
+    except OSError as e:
+        return [], e
+
+
+_MAP_SUFFIXES = ('_map_near.jpg', '_map_mid.jpg', '_map_far.jpg')
+
+
+def _album_has_map_files(directory, recursive):
+    """True if any location-snapshot map files exist for this album (2026-12-19
+    audit: the lightbox map overlay and its 'thumb' pool keys were emitted on
+    every page, costing JSON bloat plus three guaranteed-404 requests per
+    photo on the map-less sites). recursive=True walks the subtree (what the
+    slideshow/random pools span); False checks this directory's .thumbs only
+    (what the browse grid's DOM image list spans)."""
+    def _has_in(dirpath):
+        # .thumbs is in EXCLUDED_DIRS, so os.walk never visits it - list it
+        # explicitly at every level (the maps live there by design)
+        try:
+            return any(f.endswith(_MAP_SUFFIXES)
+                       for f in os.listdir(os.path.join(dirpath, '.thumbs')))
+        except OSError:
+            return False
+
+    if recursive:
+        for dirpath, dirnames, _ in os.walk(directory):
+            dirnames[:] = [d for d in dirnames if d not in EXCLUDED_DIRS]
+            if _has_in(dirpath):
+                return True
+        return False
+    return _has_in(directory)
+
+
 def get_image_files(directory):
     """Get list of image files in directory (not subdirectories)."""
-    images = []
-    try:
-        for entry in os.scandir(directory):
-            if entry.is_file():
-                ext = Path(entry.path).suffix.lower()
-                if ext in IMAGE_EXTENSIONS:
-                    images.append(entry.path)
-    except PermissionError as e:
-        print(f"  [WARN] Permission denied: {directory}")
-    except OSError as e:
-        print(f"  [WARN] Error scanning {directory}: {e}")
-    
+    images, err = _scan_dir(
+        directory, want_file=lambda e: Path(e.path).suffix.lower() in IMAGE_EXTENSIONS)
+    if err is not None:
+        print(f"  [WARN] Error scanning {directory}: {err}")
     return sorted(images, key=lambda x: os.path.basename(x).lower())
 
 
 def get_video_files(directory):
     """Get list of video files in directory (not subdirectories)."""
-    videos = []
-    try:
-        for entry in os.scandir(directory):
-            if entry.is_file():
-                ext = Path(entry.path).suffix.lower()
-                if ext in VIDEO_EXTENSIONS:
-                    videos.append(entry.path)
-    except (PermissionError, OSError):
-        pass
+    videos, _err = _scan_dir(
+        directory, want_file=lambda e: Path(e.path).suffix.lower() in VIDEO_EXTENSIONS)
     return sorted(videos, key=lambda x: os.path.basename(x).lower())
 
 
@@ -348,26 +399,27 @@ def generate_video_poster(video_path, thumb_path, thumb_size):
 
 def get_subdirectories(directory):
     """Get list of subdirectories (excluding excluded dirs)."""
-    dirs = []
-    try:
-        for entry in os.scandir(directory):
-            if entry.is_dir() and entry.name not in EXCLUDED_DIRS:
-                dirs.append(entry.path)
-    except PermissionError as e:
-        print(f"  [WARN] Permission denied: {directory}")
-    
+    dirs, err = _scan_dir(
+        directory,
+        want_dir=lambda e: e.name not in EXCLUDED_DIRS)
+    if err is not None:
+        print(f"  [WARN] Error scanning {directory}: {err}")
     return sorted(dirs, key=lambda x: os.path.basename(x).lower())
 
 
-def has_gallery_content(directory, _cache={}):
+def has_gallery_content(directory, _cache={}, _stack=frozenset()):
     """True if directory (or any descendant) contains images/videos.
 
     Mirrors the "gets an index.html" rule so folder cards and nav never link
-    to pages that were never generated. Memoized; a run sees one filesystem state.
+    to pages that were never generated. Memoized; a run sees one filesystem
+    state. _stack guards symlink cycles (a loop would otherwise recurse until
+    RecursionError); cycle hits are never cached.
     """
     directory = os.path.abspath(directory)
     if directory in _cache:
         return _cache[directory]
+    if directory in _stack:
+        return False
     result = False
     try:
         for entry in os.scandir(directory):
@@ -376,7 +428,7 @@ def has_gallery_content(directory, _cache={}):
                     result = True
                     break
             elif entry.is_dir() and entry.name not in EXCLUDED_DIRS:
-                if has_gallery_content(entry.path):
+                if has_gallery_content(entry.path, _cache, _stack | {directory}):
                     result = True
                     break
     except (PermissionError, OSError):
@@ -480,12 +532,8 @@ def ensure_folder_cover(dirpath, root_path):
     if default_image:
         # Compute relative path from dirpath to the image
         rel = os.path.relpath(default_image, dirpath).replace(os.sep, '/')
-        thumbs_dir = os.path.join(dirpath, '.thumbs')
         try:
-            os.makedirs(thumbs_dir, exist_ok=True)
-            mark_hidden(thumbs_dir)
-            with open(os.path.join(thumbs_dir, '.folder_cover'), 'w', encoding='utf-8') as f:
-                f.write(rel)
+            write_folder_cover(dirpath, rel)
         except (IOError, OSError) as e:
             print(f"  [WARN] Failed to write .folder_cover for {dirpath}: {e}")
         return default_image
@@ -493,10 +541,14 @@ def ensure_folder_cover(dirpath, root_path):
     return None
 
 
-def get_slideshow_images(directory, output_dir):
+def get_slideshow_images(directory, output_dir, include_thumb=False):
     """Collect images from current directory only (non-recursive).
     Returns list of dicts with image paths and metadata.
-    Paths are relative to output_dir so they resolve from any page."""
+    Paths are relative to output_dir so they resolve from any page.
+    include_thumb adds the 'thumb' key the lightbox map overlay needs -
+    pool-builder parity (2026-12-19 audit: the random pool grew the key and
+    this builder did not, so sequential mode lost its maps after a dir-nav
+    jump)."""
     images = []
     
     try:
@@ -515,11 +567,15 @@ def get_slideshow_images(directory, output_dir):
                     else:
                         lightbox_src = rel_full
                     
-                    images.append({
+                    item = {
                         'full': lightbox_src,
                         'fullRes': rel_full,
                         'filename': entry.name
-                    })
+                    }
+                    if include_thumb:
+                        item['thumb'] = rel_url('.thumbs/'
+                                                + asset_key(entry.name) + '_thumb.jpg')
+                    images.append(item)
     except (PermissionError, OSError):
         pass
     
@@ -527,17 +583,9 @@ def get_slideshow_images(directory, output_dir):
 
 
 def get_subdirectory_list(directory):
-    """Get list of subdirectories for slideshow traversal."""
-    dirs = []
-    
-    try:
-        for entry in os.scandir(directory):
-            if entry.is_dir() and entry.name not in EXCLUDED_DIRS:
-                dirs.append(entry.name)
-    except (PermissionError, OSError):
-        pass
-    
-    return sorted(dirs)
+    """Get list of subdirectory NAMES for slideshow traversal."""
+    dirs, _err = _scan_dir(directory, want_dir=lambda e: e.name not in EXCLUDED_DIRS)
+    return sorted(os.path.basename(p) for p in dirs)
 
 
 def collect_dirs_with_images(root_path):
@@ -616,22 +664,29 @@ def get_sibling_nav(current_dir, all_dirs_with_images, root_path):
     return prev_path, next_path
 
 
-def get_random_pool(root_dir, page_dir, max_depth=None):
+def get_random_pool(root_dir, page_dir, max_depth=None, include_thumb=False):
     """Collect all images recursively for random slideshow.
     
     Args:
         root_dir: Root directory to start from
         page_dir: Directory of the page embedding this data (for path calculation)
         max_depth: Maximum recursion depth (None = unlimited)
+        include_thumb: add the 'thumb' key (lightbox map overlay input)
     
     Returns:
-        List of dicts with 'full', 'fullRes', 'filename'
+        List of dicts with 'full', 'fullRes', 'filename' (+ 'thumb' when
+        include_thumb)
     """
     pool = []
     
-    def collect_recursive(dir_path, rel_prefix='', depth=0):
+    def collect_recursive(dir_path, rel_prefix='', depth=0, _stack=frozenset()):
         if max_depth is not None and depth > max_depth:
             return
+        # Symlink-cycle guard: a loop would otherwise recurse unbounded
+        abs_path = os.path.abspath(dir_path)
+        if abs_path in _stack:
+            return
+        _stack = _stack | {abs_path}
             
         for entry in os.scandir(dir_path):
             if entry.is_file():
@@ -648,14 +703,18 @@ def get_random_pool(root_dir, page_dir, max_depth=None):
                     else:
                         lightbox_src = rel_full
                     
-                    pool.append({
+                    item = {
                         'full': lightbox_src,
                         'fullRes': rel_full,
                         'filename': entry.name
-                    })
+                    }
+                    if include_thumb:
+                        item['thumb'] = rel_url(rel_prefix + '.thumbs/'
+                                                + asset_key(entry.name) + '_thumb.jpg')
+                    pool.append(item)
             elif entry.is_dir() and entry.name not in EXCLUDED_DIRS:
                 new_prefix = rel_prefix + entry.name + '/'
-                collect_recursive(entry.path, new_prefix, depth + 1)
+                collect_recursive(entry.path, new_prefix, depth + 1, _stack)
     
     try:
         collect_recursive(root_dir)
@@ -665,7 +724,7 @@ def get_random_pool(root_dir, page_dir, max_depth=None):
     return pool
 
 
-def build_dir_tree(root_dir, page_dir, max_depth=None):
+def build_dir_tree(root_dir, page_dir, max_depth=None, include_thumb=False):
     """Build a full directory tree with images for embedding in HTML.
     
     Structure:
@@ -676,13 +735,22 @@ def build_dir_tree(root_dir, page_dir, max_depth=None):
             ...
         ]
     }
+
+    include_thumb: add the 'thumb' key to image dicts (lightbox map overlay
+    input) - parity with get_random_pool (2026-12-19 audit).
     """
-    def scan(dir_path, rel_prefix='', depth=0):
+    def scan(dir_path, rel_prefix='', depth=0, _stack=frozenset()):
         if max_depth is not None and depth > max_depth:
             return {'images': [], 'subdirs': []}
         
         images = []
         subdirs = []
+        
+        # Symlink-cycle guard: a loop would otherwise recurse unbounded
+        abs_path = os.path.abspath(dir_path)
+        if abs_path in _stack:
+            return {'images': [], 'subdirs': []}
+        _stack = _stack | {abs_path}
         
         try:
             entries = sorted(os.scandir(dir_path), key=lambda e: e.name.lower())
@@ -702,15 +770,19 @@ def build_dir_tree(root_dir, page_dir, max_depth=None):
                     else:
                         lightbox_src = rel_full
                     
-                    images.append({
+                    item = {
                         'full': lightbox_src,
                         'fullRes': rel_full,
                         'filename': entry.name
-                    })
+                    }
+                    if include_thumb:
+                        item['thumb'] = rel_url(rel_prefix + '.thumbs/'
+                                                + asset_key(entry.name) + '_thumb.jpg')
+                    images.append(item)
             elif entry.is_dir() and entry.name not in EXCLUDED_DIRS:
                 subdir_path = os.path.join(dir_path, entry.name)
                 # 'name' is required by the embedded JS tree lookup (findSubdirInTree)
-                node = scan(subdir_path, rel_prefix + entry.name + '/', depth + 1)
+                node = scan(subdir_path, rel_prefix + entry.name + '/', depth + 1, _stack)
                 node['name'] = entry.name
                 subdirs.append(node)
         
@@ -871,8 +943,10 @@ def count_faces(image_path):
     if not FACE_DETECTION:
         return 0
     try:
-        img = Image.open(image_path)
-        img_rgb = img.convert('RGB')
+        # Context manager: the bare open() leaked one fd per scanned image
+        # under --auto-faces (2026-12-19 audit)
+        with Image.open(image_path) as img:
+            img_rgb = img.convert('RGB')
         # Downsample for speed — HOG detector works fine at smaller sizes
         if max(img_rgb.size) > 400:
             img_rgb.thumbnail((400, 400))
@@ -922,12 +996,8 @@ def auto_select_covers(root_path):
             if existing and os.path.normpath(existing) == os.path.normpath(os.path.join(dirpath, rel)):
                 unchanged += 1
             else:
-                thumbs_dir = os.path.join(dirpath, '.thumbs')
                 try:
-                    os.makedirs(thumbs_dir, exist_ok=True)
-                    mark_hidden(thumbs_dir)
-                    with open(os.path.join(thumbs_dir, '.folder_cover'), 'w', encoding='utf-8') as f:
-                        f.write(rel)
+                    write_folder_cover(dirpath, rel)
                     updated += 1
                     print(f"  [FACES {best_count}] {os.path.relpath(dirpath, root_path) or '.'}: {os.path.basename(best_image)}")
                 except (IOError, OSError) as e:
@@ -968,19 +1038,53 @@ def apply_orientation(img, orientation):
     if orientation == 1:
         return img  # Normal, no transform needed
     elif orientation == 2:
-        return img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        return img.transpose(_TRANSPOSE.FLIP_LEFT_RIGHT)
     elif orientation == 3:
         return img.rotate(180, expand=False)
     elif orientation == 4:
-        return img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        return img.transpose(_TRANSPOSE.FLIP_TOP_BOTTOM)
     elif orientation == 5:
-        return img.transpose(Image.Transpose.ROTATE_270).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        return img.transpose(_TRANSPOSE.ROTATE_270).transpose(_TRANSPOSE.FLIP_LEFT_RIGHT)
     elif orientation == 6:
-        return img.transpose(Image.Transpose.ROTATE_270)
+        return img.transpose(_TRANSPOSE.ROTATE_270)
     elif orientation == 7:
-        return img.transpose(Image.Transpose.ROTATE_90).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        return img.transpose(_TRANSPOSE.ROTATE_90).transpose(_TRANSPOSE.FLIP_LEFT_RIGHT)
     elif orientation == 8:
-        return img.transpose(Image.Transpose.ROTATE_90)
+        return img.transpose(_TRANSPOSE.ROTATE_90)
+    return img
+
+
+def exif_orientation_of(img):
+    """EXIF orientation tag (274) of an open image, defaulting to 1 (normal).
+    Single reader for both the LR and thumbnail paths (2026-12-19 audit: the
+    load_end+getexif+zero-guard dance was duplicated verbatim)."""
+    orientation = 1
+    try:
+        if hasattr(img, 'load_end'):
+            img.load_end()
+        if hasattr(img, 'getexif'):
+            exif_dict = img.getexif()
+            if exif_dict:
+                orientation = exif_dict.get(274, 1)
+                if orientation == 0:
+                    orientation = 1
+    except Exception:
+        pass
+    return orientation
+
+
+def flatten_to_rgb(img):
+    """Flatten transparency onto white and convert to RGB for JPEG output.
+    Single copy for the LR and thumbnail paths (2026-12-19 audit: the block
+    was duplicated verbatim)."""
+    if img.mode in ('RGBA', 'P', 'LA'):
+        background = Image.new('RGB', img.size, (255, 255, 255))
+        if img.mode == 'P':
+            img = img.convert('RGBA')
+        background.paste(img, mask=img.split()[-1] if img.mode == 'RGBA' else None)
+        return background
+    if img.mode != 'RGB':
+        return img.convert('RGB')
     return img
 
 
@@ -1009,30 +1113,10 @@ def generate_lr_image(source_path, lr_dir, lr_size_max=2000, force=False):
                 warnings.simplefilter("ignore", category=Image.DecompressionBombWarning)
                 with Image.open(source_path) as img:
                     # Load and apply orientation
-                    orientation = 1
-                    try:
-                        if hasattr(img, 'load_end'):
-                            img.load_end()
-                        if hasattr(img, 'getexif'):
-                            exif_dict = img.getexif()
-                            if exif_dict:
-                                orientation = exif_dict.get(274, 1)
-                                if orientation == 0:
-                                    orientation = 1
-                    except Exception:
-                        pass
-                    
-                    img = apply_orientation(img, orientation)
+                    img = apply_orientation(img, exif_orientation_of(img))
                     
                     # Convert to RGB
-                    if img.mode in ('RGBA', 'P', 'LA'):
-                        background = Image.new('RGB', img.size, (255, 255, 255))
-                        if img.mode == 'P':
-                            img = img.convert('RGBA')
-                        background.paste(img, mask=img.split()[-1] if img.mode == 'RGBA' else None)
-                        img = background
-                    elif img.mode != 'RGB':
-                        img = img.convert('RGB')
+                    img = flatten_to_rgb(img)
                     
                     # Scale down to max h+w = 3000
                     width, height = img.size
@@ -1073,24 +1157,8 @@ def generate_thumbnail(source_path, thumb_path, thumb_size):
             warnings.simplefilter("ignore", category=Image.DecompressionBombWarning)
             with Image.open(source_path) as img:
                 # Load EXIF and get orientation
-                orientation = 1
-                try:
-                    if hasattr(img, 'load_end'):
-                        img.load_end()
-                    
-                    if hasattr(img, 'getexif'):
-                        exif_dict = img.getexif()
-                        if exif_dict:
-                            orientation = exif_dict.get(274, 1)  # Tag 274 is Orientation
-                            # Treat 0 as 1 (normal orientation)
-                            if orientation == 0:
-                                orientation = 1
-                except Exception as e:
-                    # If EXIF parsing fails, use default orientation
-                    pass
-                
-                # Apply orientation transformation
-                img = apply_orientation(img, orientation)
+                # If EXIF parsing fails, exif_orientation_of defaults to 1
+                img = apply_orientation(img, exif_orientation_of(img))
                 
                 # Panoramas > 100MP are not skipped - the thumbnail is made
                 # from a downscaled copy so the page still renders (the old
@@ -1100,14 +1168,7 @@ def generate_thumbnail(source_path, thumb_path, thumb_size):
                     img = img.resize((thumb_size, int(thumb_size * img.height / img.width)), _LANCZOS)
                 
                 # Convert to RGB if necessary (for JPEG output)
-                if img.mode in ('RGBA', 'P', 'LA'):
-                    background = Image.new('RGB', img.size, (255, 255, 255))
-                    if img.mode == 'P':
-                        img = img.convert('RGBA')
-                    background.paste(img, mask=img.split()[-1] if img.mode == 'RGBA' else None)
-                    img = background
-                elif img.mode != 'RGB':
-                    img = img.convert('RGB')
+                img = flatten_to_rgb(img)
                 
                 # Clamp aspect ratio to 2:1 (landscape) or 1:2 (portrait)
                 width, height = img.size
@@ -1311,8 +1372,13 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         photo_count = 0
         album_count = 0
         
-        def count_recursive(path):
+        def count_recursive(path, _stack=frozenset()):
             nonlocal photo_count, album_count
+            # Symlink-cycle guard (2026-12-19 audit)
+            abs_path = os.path.abspath(path)
+            if abs_path in _stack:
+                return
+            _stack = _stack | {abs_path}
             for entry in os.scandir(path):
                 if entry.is_file():
                     ext = Path(entry.path).suffix.lower()
@@ -1320,7 +1386,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                         photo_count += 1
                 elif entry.is_dir() and entry.name not in EXCLUDED_DIRS:
                     album_count += 1
-                    count_recursive(entry.path)
+                    count_recursive(entry.path, _stack)
         
         try:
             count_recursive(subdir)
@@ -1365,19 +1431,27 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
     # get_random_pool twice for the identical list and embed it twice per
     # page (real cost on a 273k-image tree), and --random-depth was applied
     # to the sequential pool only when --random happened to be passed too.
+    # Only plumb the lightbox map overlay ('thumb' keys) where map files
+    # actually exist - see _album_has_map_files.
+    maps_embed = _album_has_map_files(
+        directory, recursive=bool(enable_slideshow or enable_random))
+
     recursive_pool = []
     if enable_slideshow or enable_random:
-        recursive_pool = get_random_pool(directory, output_dir, max_depth=random_depth)
+        recursive_pool = get_random_pool(directory, output_dir, max_depth=random_depth,
+                                         include_thumb=maps_embed)
 
     # Sequential slideshow: recursive pool (all images in order)
     if enable_slideshow:
-        sequential_images = get_slideshow_images(directory, output_dir)
+        sequential_images = get_slideshow_images(directory, output_dir,
+                                                 include_thumb=maps_embed)
         subdirs_list = get_subdirectory_list(directory)
         # Use recursive pool for full traversal (same as random but sequential)
         sequential_recursive_pool = recursive_pool
         sequential_recursive_json = embed_json(sequential_recursive_pool)
         # Embed directory tree for navigation (no AJAX needed)
-        dir_tree = build_dir_tree(directory, output_dir, max_depth=random_depth)
+        dir_tree = build_dir_tree(directory, output_dir, max_depth=random_depth,
+                                  include_thumb=maps_embed)
         dir_tree_json = embed_json(dir_tree)
     else:
         sequential_images = []
@@ -1426,6 +1500,186 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         // Subdirectories for depth-first traversal
         currentSubdirs = ''' + embed_json(subdirs_list) + ''' || [];'''
     
+    # Location-snapshot overlay (html lightbox): plain strings, injected via
+    # placeholders below - same pattern as the js blocks above.
+    map_css_block = '''
+        .lightbox-mapstack {
+            position: absolute;
+            display: none;
+            flex-direction: column;
+            z-index: 6;
+            pointer-events: none;
+        }
+        .lightbox-mapstack img {
+            display: block;
+        }
+    '''
+    map_js_block = '''
+        // Location-snapshot overlay - viewer parity (stack arrangement).
+        // Mirrors photoshow's map_layout_stack (owner rulings 2026-12-17/19):
+        // squares bottom-left in the photo column, near over mid over far;
+        // quarter-viewport size with ch/16 floor; ladder fit-3 -> shrink-3 ->
+        // drop-far -> near-only -> skip; ruling-B right-shift capped at the
+        // free right space; a missing tier file draws no box. The viewer's
+        // width-limited bottom band is NOT mirrored: the lightbox bottom is
+        // occupied by caption/filename, so the stack always rides (ruling A).
+        const mapStack = document.getElementById('lightbox-mapstack');
+        const mapTierCache = {};
+        let mapReqSeq = 0;
+        let mapRetrySeq = -1;
+        let lastMapImage = null;
+        let mapResizeTimer = null;
+
+        function mapLocFor(imageData) {
+            const src = (imageData && imageData.thumb) || '';
+            if (!src.endsWith('_thumb.jpg')) return null;
+            const slash = src.lastIndexOf('/');
+            const key = src.slice(slash + 1, -10);
+            return src.slice(0, slash + 1) + key;
+        }
+
+        function mapTierLoad(prefix, tier) {
+            return new Promise(resolve => {
+                const im = new Image();
+                im.onload = () => resolve(true);
+                im.onerror = () => resolve(false);
+                im.src = prefix + '_map_' + tier + '.jpg';
+            });
+        }
+
+        async function mapTiersFor(imageData) {
+            const prefix = mapLocFor(imageData);
+            if (!prefix) return null;
+            if (mapTierCache[prefix]) return mapTierCache[prefix];
+            const tiers = {
+                near: await mapTierLoad(prefix, 'near'),
+                mid: await mapTierLoad(prefix, 'mid'),
+                far: await mapTierLoad(prefix, 'far')
+            };
+            mapTierCache[prefix] = tiers;
+            return tiers;
+        }
+
+        function hideMapStack() {
+            mapStack.style.display = 'none';
+            mapStack.innerHTML = '';
+            lightboxImg.style.transform = '';
+            lastMapImage = null;
+        }
+
+        async function updateMapStack(imageData) {
+            lastMapImage = imageData || null;
+            const my = ++mapReqSeq;
+            // The lightbox only gains 'active' once the photo is on screen
+            // (img.onload for a new src), so measure nothing before then -
+            // a cache-hit tier lookup otherwise resolves before onload and
+            // would measure a hidden, zero-rect lightbox.
+            for (let i = 0; i < 60 && !lightbox.classList.contains('active'); i++) {
+                await new Promise(r => requestAnimationFrame(r));
+            }
+            if (my !== mapReqSeq) return;
+            const tiers = await mapTiersFor(imageData);
+            if (my !== mapReqSeq) return;
+            if (!tiers) { hideMapStack(); return; }
+            const present = ['near', 'mid', 'far'].filter(t => tiers[t]);
+            if (!present.length) { hideMapStack(); return; }
+
+            const wrap = document.querySelector('.lightbox-content-wrapper');
+            const cont = document.querySelector('.lightbox-image-container');
+            if (!wrap || !cont) return;
+            const wr = wrap.getBoundingClientRect();
+            const cr = cont.getBoundingClientRect();
+            const ir = lightboxImg.getBoundingClientRect();
+            const cw = wr.width, ch = wr.height;
+            const iw = ir.width, ih = ir.height;
+            if (!cw || !ch || !iw || !ih) {
+                // Zero rect: the photo/layout has not painted yet (slow load).
+                // Retry once when the image loads instead of hiding the maps
+                // for good (2026-12-19 audit). Bounded: armed once per
+                // request seq, and a retry that measures zero again just
+                // hides - no re-arm, so no loop.
+                hideMapStack();
+                if (my === mapReqSeq && mapRetrySeq !== my) {
+                    mapRetrySeq = my;
+                    const retryFor = imageData;
+                    lightboxImg.addEventListener('load', function retryOnce() {
+                        lightboxImg.removeEventListener('load', retryOnce);
+                        if (my === mapReqSeq && retryFor) updateMapStack(retryFor);
+                    });
+                }
+                return;
+            }
+
+            const landscape = lightbox.classList.contains('landscape');
+            const exifR = lightboxExif.getBoundingClientRect();
+            const textBottom = landscape && exifR.height > 0
+                ? exifR.bottom - wr.top : 0;
+            const pad = Math.max(8, Math.round(ch * 0.015));
+            const gap = pad;
+            const floor = Math.floor(ch / 16);
+            const photoLeft = (cr.left - wr.left) + (cr.width - iw) / 2;
+
+            // Ladder (map_layout_stack mirror), capped by tiers present.
+            const s = Math.min(Math.floor(ch / 4), cw - 2 * pad);
+            let size = 0, count = 0;
+            if (s >= floor) {
+                const avail = ch - (pad + textBottom + gap) - pad;
+                if (3 * s + 2 * gap <= avail) { size = s; count = 3; }
+                else {
+                    const s2 = Math.floor((avail - 2 * gap) / 3);
+                    if (s2 >= floor) { size = s2; count = 3; }
+                    else {
+                        const s3 = Math.min(s, Math.floor((avail - gap) / 2));
+                        if (s3 >= floor) { size = s3; count = 2; }
+                        else {
+                            const s4 = Math.min(s, avail);
+                            if (s4 >= floor) { size = s4; count = 1; }
+                        }
+                    }
+                }
+            }
+            const n = Math.min(count, present.length);
+            if (!n) { hideMapStack(); return; }
+            const drawn = present.slice(0, n);
+
+            const stackH = n * size + (n - 1) * gap;
+            const stackTop = ch - pad - stackH;
+            const x = Math.max(pad, (cr.left - wr.left) + pad);
+            mapStack.style.left = x + 'px';
+            mapStack.style.top = stackTop + 'px';
+            mapStack.style.gap = gap + 'px';
+            // Build with createElement + properties: innerHTML string
+            // concatenation would let a filename containing a quote escape
+            // the src attribute (DOM XSS; 2026-12-19 audit).
+            mapStack.textContent = '';
+            drawn.forEach(t => {
+                const im = document.createElement('img');
+                im.src = mapLocFor(imageData) + '_map_' + t + '.jpg';
+                im.width = size;
+                im.height = size;
+                im.alt = '';
+                mapStack.appendChild(im);
+            });
+            mapStack.style.display = 'flex';
+
+            // Ruling B: shift the photo right until the stack clears it,
+            // capped at the free right space; riding where it doesn't.
+            const want = pad + size + pad - photoLeft;
+            const room = (wr.width - iw) - photoLeft;
+            const shift = Math.min(Math.max(0, want), room);
+            lightboxImg.style.transform =
+                shift > 0 ? 'translateX(' + shift + 'px)' : '';
+        }
+
+        window.addEventListener('resize', () => {
+            if (!lightbox.classList.contains('active')) return;
+            clearTimeout(mapResizeTimer);
+            mapResizeTimer = setTimeout(() => {
+                if (lastMapImage) updateMapStack(lastMapImage);
+            }, 150);
+        });
+    '''
+
     random_js_block = ''
     if enable_random:
         random_js_block = '''// Random slideshow pool (recursive from current dir)
@@ -1842,6 +2096,8 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             height: auto;
             display: block;
         }}
+
+        {map_css_block}
         
         .lightbox-close {{
             position: absolute;
@@ -2181,6 +2437,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             <div class="lightbox-image-container">
                 <img id="lightbox-img" src="" alt="">
             </div>
+            <div class="lightbox-mapstack" id="lightbox-mapstack"></div>
             <div class="lightbox-caption" id="lightbox-caption"></div>
             <div class="lightbox-filename" id="lightbox-filename"></div>
         </div>
@@ -2246,6 +2503,20 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
          // Directory navigation (sequential mode)
          let dirNavList = [];
          let currentDirIndex = -1;
+
+         // Open a URL in a new tab via a temp <a> (avoids popup blockers).
+         // Single definition for every full-res affordance (2026-12-19 audit:
+         // this block was copy-pasted three times).
+         function openFullRes(url) {{
+             const a = document.createElement('a');
+             a.href = url;
+             a.target = '_blank';
+             a.rel = 'noopener noreferrer';
+             a.style.display = 'none';
+             document.body.appendChild(a);
+             a.click();
+             document.body.removeChild(a);
+         }}
         
         // Build image list for navigation
         const images = document.querySelectorAll('.gallery-item img[data-full]');
@@ -2254,7 +2525,8 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             fullRes: img.getAttribute('data-full-res'),
             exif: img.getAttribute('data-exif'),
             filename: img.alt || '',
-            caption: img.getAttribute('data-caption') || ''
+            caption: img.getAttribute('data-caption') || '',
+            thumb: img.getAttribute('src') || ''
         }}));
         
        {sequential_js_block}
@@ -2262,6 +2534,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
          {random_js_block}
          
          {browse_dir_nav_block}
+         {map_js_block}
          
          // Set lightbox orientation based on image dimensions
         function setOrientation(width, height) {{
@@ -2369,15 +2642,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                 lightboxImg.style.cursor = 'pointer';
                 lightboxImg.onclick = function(e) {{
                     e.stopPropagation();
-                    // Use temp <a> element to avoid popup blocker
-                    const a = document.createElement('a');
-                    a.href = imageData.fullRes;
-                    a.target = '_blank';
-                    a.rel = 'noopener noreferrer';
-                    a.style.display = 'none';
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
+                    openFullRes(imageData.fullRes);
                 }};
                 
                 // Show hint for full-res click
@@ -2387,6 +2652,8 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                 lightboxImg.onclick = null;
                 lightboxFilename.textContent = imageData.filename || '';
             }}
+
+            updateMapStack(imageData);
         }}
         
         // Navigate to next/previous image
@@ -2644,6 +2911,33 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             }}
         }}
         
+        // Frame chrome shared by both slideshow display paths (the cache-hit
+        // and preloaded branches were ~25 near-identical lines each -
+        // 2026-12-19 audit). natW/natH let the preload path pass the
+        // temp image's dimensions before lightboxImg has decoded.
+        function showSlideshowFrame(imageData, natW, natH) {{
+            setOrientation(natW || lightboxImg.naturalWidth,
+                           natH || lightboxImg.naturalHeight);
+            updateSlideshowProgress();
+            lightboxFilename.textContent = imageData.filename || '';
+            updateMapStack(imageData);
+            lightboxExif.innerHTML = '';
+            lightboxImg.removeAttribute('data-orientation');
+            const hasFullRes = imageData.fullRes && imageData.fullRes !== imageData.full;
+            if (hasFullRes) {{
+                lightboxImg.style.cursor = 'pointer';
+                lightboxFilename.innerHTML = `${{escapeHtml(imageData.filename || '')}} <span style="color:#4fc3f7;font-size:0.85em;margin-left:8px">(click image for original)</span>`;
+                lightboxImg.onclick = function(e) {{
+                    e.stopPropagation();
+                    openFullRes(imageData.fullRes);
+                }};
+            }} else {{
+                lightboxImg.style.cursor = 'default';
+                lightboxImg.onclick = null;
+                lightboxFilename.textContent = imageData.filename || '';
+            }}
+        }}
+
         function openSlideshowImage(index) {{
             if (index < 0 || index >= (currentMode === 'sequential' ? sequentialImageList.length : randomPool.length)) return;
 
@@ -2666,31 +2960,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
 
             const newSrc = imageData.full;
             if (lastSlideshowSrc === newSrc && lightboxImg.naturalWidth) {{
-                setOrientation(lightboxImg.naturalWidth, lightboxImg.naturalHeight);
-                updateSlideshowProgress();
-                lightboxFilename.textContent = imageData.filename || '';
-                lightboxExif.innerHTML = '';
-                lightboxImg.removeAttribute('data-orientation');
-                const hasFullRes = imageData.fullRes && imageData.fullRes !== imageData.full;
-                if (hasFullRes) {{
-                    lightboxImg.style.cursor = 'pointer';
-                    lightboxFilename.innerHTML = `${{escapeHtml(imageData.filename || '')}} <span style="color:#4fc3f7;font-size:0.85em;margin-left:8px">(click image for original)</span>`;
-                    lightboxImg.onclick = function(e) {{
-                        e.stopPropagation();
-                        const a = document.createElement('a');
-                        a.href = imageData.fullRes;
-                        a.target = '_blank';
-                        a.rel = 'noopener noreferrer';
-                        a.style.display = 'none';
-                        document.body.appendChild(a);
-                        a.click();
-                        document.body.removeChild(a);
-                    }};
-                }} else {{
-                    lightboxImg.style.cursor = 'default';
-                    lightboxImg.onclick = null;
-                    lightboxFilename.textContent = imageData.filename || '';
-                }}
+                showSlideshowFrame(imageData);
                 return;
             }}
 
@@ -2698,37 +2968,14 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             tempImg.onload = function() {{
                 lightboxImg.src = newSrc;
                 lastSlideshowSrc = newSrc;
-                setOrientation(tempImg.naturalWidth, tempImg.naturalHeight);
-                updateSlideshowProgress();
-                lightboxFilename.textContent = imageData.filename || '';
-                lightboxExif.innerHTML = '';
-                lightboxImg.removeAttribute('data-orientation');
-                const hasFullRes = imageData.fullRes && imageData.fullRes !== imageData.full;
-                if (hasFullRes) {{
-                    lightboxImg.style.cursor = 'pointer';
-                    lightboxFilename.innerHTML = `${{escapeHtml(imageData.filename || '')}} <span style="color:#4fc3f7;font-size:0.85em;margin-left:8px">(click image for original)</span>`;
-                    lightboxImg.onclick = function(e) {{
-                        e.stopPropagation();
-                        const a = document.createElement('a');
-                        a.href = imageData.fullRes;
-                        a.target = '_blank';
-                        a.rel = 'noopener noreferrer';
-                        a.style.display = 'none';
-                        document.body.appendChild(a);
-                        a.click();
-                        document.body.removeChild(a);
-                    }};
-                }} else {{
-                    lightboxImg.style.cursor = 'default';
-                    lightboxImg.onclick = null;
-                    lightboxFilename.textContent = imageData.filename || '';
-                }}
+                showSlideshowFrame(imageData, tempImg.naturalWidth, tempImg.naturalHeight);
             }};
             tempImg.onerror = function() {{
                 console.error('Failed to preload slideshow image:', newSrc);
                 lightboxImg.src = newSrc;
                 lastSlideshowSrc = newSrc;
                 lightboxFilename.textContent = (imageData.filename || '') + ' [failed to load]';
+                updateMapStack(imageData);
             }};
             tempImg.src = newSrc;
         }}
@@ -2919,6 +3166,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             lightbox.classList.remove('portrait');
             lightbox.classList.remove('landscape');
             document.body.style.overflow = '';
+            hideMapStack();
             setTimeout(() => {{
                 lightboxImg.src = '';
                 lastLightboxSrc = '';
@@ -3046,39 +3294,32 @@ def calculate_metrics(root_path, output_root):
                     pass
     metrics['photo_size'] = photo_size
     
-    # Total size of thumbnails. .thumbs/ holds more than thumbs since the
-    # layout move (LRs, covers, migrated captions, soon location maps), so
-    # count by name: only *_thumb.jpg files are thumbnails.
+    # Derived-asset sizes in .thumbs/. .thumbs/ holds more than thumbs since
+    # the layout move (LRs, covers, migrated captions, location maps), so
+    # count by name. One walk for both classes (2026-12-19 audit: the two
+    # copies were identical but for the suffix).
     thumb_size = 0
     thumb_count = 0
-    for dirpath, _, filenames in os.walk(root_path):
-        if '.thumbs' not in dirpath.split(os.sep):
-            continue
-        for f in filenames:
-            if not f.endswith('_thumb.jpg'):
-                continue
-            try:
-                thumb_size += os.path.getsize(os.path.join(dirpath, f))
-                thumb_count += 1
-            except OSError:
-                pass
-    metrics['thumb_count'] = thumb_count
-    metrics['thumb_size'] = thumb_size
-    
-    # Total size of LR images (they live in .thumbs/ now)
     lr_size = 0
     lr_count = 0
     for dirpath, _, filenames in os.walk(root_path):
         if '.thumbs' not in dirpath.split(os.sep):
             continue
         for f in filenames:
-            if not f.endswith('_LR.jpg'):
+            if not (f.endswith('_thumb.jpg') or f.endswith('_LR.jpg')):
                 continue
             try:
-                lr_size += os.path.getsize(os.path.join(dirpath, f))
-                lr_count += 1
+                size = os.path.getsize(os.path.join(dirpath, f))
             except OSError:
-                pass
+                continue
+            if f.endswith('_thumb.jpg'):
+                thumb_size += size
+                thumb_count += 1
+            else:
+                lr_size += size
+                lr_count += 1
+    metrics['thumb_count'] = thumb_count
+    metrics['thumb_size'] = thumb_size
     metrics['lr_count'] = lr_count
     metrics['lr_size'] = lr_size
     
@@ -3310,11 +3551,17 @@ def render_map(lat, lon, zoom, size, cache_dir, delay, tile_dir=None):
     return img, 0
 
 
-def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir, tile_dir=None):
+def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir, tile_dir=None, thumbs_dir=None):
     """Snapshot every GPS photo directly in dir_path. Returns counts:
-    made / uptodate / no_gps / failed."""
+    made / uptodate / no_gps / failed.
+
+    thumbs_dir overrides where the maps land: photos are always read from
+    dir_path, but with --output-root the derived assets belong to the OUTPUT
+    tree (2026-12-19 audit: maps used to land in the source tree's .thumbs
+    while the pages referenced the output tree's, so every map request 404'd
+    silently). Default: in place, beside the photos."""
     counts = {'made': 0, 'uptodate': 0, 'no_gps': 0, 'failed': 0}
-    thumbs_dir = Path(dir_path) / '.thumbs'
+    thumbs_dir = Path(thumbs_dir) if thumbs_dir else Path(dir_path) / '.thumbs'
     for img_path in get_image_files(dir_path):
         coords = gps_coords(img_path)
         if coords is None:
@@ -3386,15 +3633,23 @@ def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, widt
     return counts
 
 
-def generate_maps(root_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir, tile_dir=None):
+def generate_maps(root_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir, tile_dir=None, output_root=None):
     """The --maps / --maps-only pass over the whole tree. Same directory
-    rules as the gallery walk (EXCLUDED_DIRS pruned). Returns total counts."""
+    rules as the gallery walk (EXCLUDED_DIRS pruned). Returns total counts.
+
+    output_root: with --output-root, maps land in the mirrored OUTPUT tree's
+    .thumbs/ (where the generated pages reference them); None = in place."""
     print(f"\nLocation snapshots: {root_path}")
     print("-" * 50)
     totals = {'made': 0, 'uptodate': 0, 'no_gps': 0, 'failed': 0}
     for dirpath, dirnames, _ in os.walk(root_path):
         dirnames[:] = [d for d in dirnames if d not in EXCLUDED_DIRS]
-        counts = generate_maps_for_dir(dirpath, force, map_size, width_near, width_mid, width_far, delay, cache_dir, tile_dir)
+        thumbs = None
+        if output_root:
+            rel = os.path.relpath(dirpath, root_path)
+            out_base = output_root if rel == '.' else os.path.join(output_root, rel)
+            thumbs = os.path.join(out_base, '.thumbs')
+        counts = generate_maps_for_dir(dirpath, force, map_size, width_near, width_mid, width_far, delay, cache_dir, tile_dir, thumbs_dir=thumbs)
         for k in totals:
             totals[k] += counts[k]
         if counts['made'] or counts['failed']:
@@ -3416,10 +3671,15 @@ def walk_and_generate(root_path, output_root, thumb_size, force, random_depth=No
     # Process directories in depth-first order (bottom-up)
     to_process = []
     
-    def collect_dirs(path, depth=0):
+    def collect_dirs(path, depth=0, _stack=frozenset()):
+        # Symlink-cycle guard (2026-12-19 audit)
+        abs_path = os.path.abspath(path)
+        if abs_path in _stack:
+            return
+        _stack = _stack | {abs_path}
         dirs = get_subdirectories(path)
         for d in dirs:
-            collect_dirs(d, depth + 1)
+            collect_dirs(d, depth + 1, _stack)
             to_process.append((d, depth))
     
     collect_dirs(root_path)
@@ -3565,12 +3825,8 @@ def apply_covers(root_path, covers_file):
             rel = os.path.relpath(image_path, cover_dir).replace(os.sep, '/')
             
             # Write .thumbs/.folder_cover
-            thumbs_dir = os.path.join(cover_dir, '.thumbs')
             try:
-                os.makedirs(thumbs_dir, exist_ok=True)
-                mark_hidden(thumbs_dir)
-                with open(os.path.join(thumbs_dir, '.folder_cover'), 'w', encoding='utf-8') as cf:
-                    cf.write(rel)
+                write_folder_cover(cover_dir, rel)
                 updated += 1
             except (IOError, OSError) as e:
                 print(f"  [ERROR] Failed to write .folder_cover for {dir_part or '.'}: {e}")
@@ -3615,86 +3871,95 @@ def main():
     root_path = os.path.abspath(args.root)
     output_root = os.path.abspath(args.output_root or args.root)
 
-    # Validate the root BEFORE opening the log: gallery.log is opened 'w' and
+    # Validate the root BEFORE opening the log: the log is opened 'w' and
     # truncates, and an invalid root must not wipe the previous run's log.
     if not os.path.isdir(root_path):
         print(f"Error: Root directory does not exist: {root_path}")
         return 1
 
-    # Set up logging to parent directory (default behavior)
+    # Set up logging to the parent directory. Per-root filename (2026-12-19
+    # audit): generate_all runs the sites sequentially with root =
+    # /var/www/www_<site>, and one shared gallery.log meant every site
+    # truncated the previous site's log - only the last survived.
     log_file = None
+    log_path = None
     try:
         parent_dir = os.path.dirname(root_path)
-        log_path = os.path.join(parent_dir, 'gallery.log')
+        log_path = os.path.join(parent_dir,
+                                f"gallery_{os.path.basename(root_path)}.log")
         log_file = open(log_path, 'w', encoding='utf-8')
         sys.stdout = TeeStream(sys.stdout, log_file)
         sys.stderr = TeeStream(sys.stderr, log_file)
     except IOError as e:
         print(f"[WARN] Could not create log file at {log_path}: {e}")
 
-    # Handle --apply-covers as standalone operation
-    if args.apply_covers:
-        return apply_covers(root_path, args.apply_covers)
+    # Everything past log setup runs under finally so the early-return modes
+    # (--apply-covers / --auto-faces) and error paths still restore stdout and
+    # close the log (2026-12-19 audit).
+    try:
+        # Handle --apply-covers as standalone operation
+        if args.apply_covers:
+            return apply_covers(root_path, args.apply_covers)
 
-    # Handle --auto-faces as standalone operation
-    if args.auto_faces:
-        return auto_select_covers(root_path)
+        # Handle --auto-faces as standalone operation
+        if args.auto_faces:
+            return auto_select_covers(root_path)
 
-    # Map-flag sanity: loud even without --maps (a typo'd flag lifted through
-    # generate_all should fail, not be silently ignored)
-    for name, val in (('--map-width-near', args.map_width_near),
-                      ('--map-width-mid', args.map_width_mid),
-                      ('--map-width-far', args.map_width_far)):
-        if not 0 < val <= 40075017:
-            print(f"Error: {name} must be >0 and <= 40075017 m (earth "
-                  f"circumference); got {val}")
+        # Map-flag sanity: loud even without --maps (a typo'd flag lifted through
+        # generate_all should fail, not be silently ignored)
+        for name, val in (('--map-width-near', args.map_width_near),
+                          ('--map-width-mid', args.map_width_mid),
+                          ('--map-width-far', args.map_width_far)):
+            if not 0 < val <= 40075017:
+                print(f"Error: {name} must be >0 and <= 40075017 m (earth "
+                      f"circumference); got {val}")
+                return 1
+        if not 128 <= args.map_size <= 4096:
+            print(f"Error: --map-size must be 128-4096; got {args.map_size}")
             return 1
-    if not 128 <= args.map_size <= 4096:
-        print(f"Error: --map-size must be 128-4096; got {args.map_size}")
-        return 1
-    if args.map_delay < 0:
-        print(f"Error: --map-delay must be >= 0; got {args.map_delay}")
-        return 1
+        if args.map_delay < 0:
+            print(f"Error: --map-delay must be >= 0; got {args.map_delay}")
+            return 1
 
-    tile_cache_dir = args.tile_cache or default_tile_cache()
-    tile_dir = args.tile_dir
+        tile_cache_dir = args.tile_cache or default_tile_cache()
+        tile_dir = args.tile_dir
 
-    # Check for HEIF support
-    if not HEIF_SUPPORT:
-        print("\n[WARN] HEIF/HEIC support not available!")
-        print("      Install pillow-heif or piheif for HEIF file support:")
-        print("      pip install pillow-heif")
-        print()
-    
-    if args.maps_only:
-        # Snapshots only: no thumbnails, no LRs, no HTML
-        generate_maps(root_path, args.force, args.map_size, args.map_width_near,
-                      args.map_width_mid, args.map_width_far, args.map_delay,
-                      tile_cache_dir, tile_dir)
-    else:
-        # Walk directory tree and generate galleries
-        # walk_and_generate always returns (total_pages, metrics) and prints the
-        # metrics itself; only the page count is needed here.
-        total_pages, _ = walk_and_generate(root_path, output_root, args.thumb_size, args.force, args.random_depth, args.slideshow, args.random)
-        
-        if total_pages == 0:
-            print("\nNo directories with images or subdirectories found.")
+        # Check for HEIF support
+        if not HEIF_SUPPORT:
+            print("\n[WARN] HEIF/HEIC support not available!")
+            print("      Install pillow-heif or piheif for HEIF file support:")
+            print("      pip install pillow-heif")
+            print()
 
-        if args.maps:
+        if args.maps_only:
+            # Snapshots only: no thumbnails, no LRs, no HTML
             generate_maps(root_path, args.force, args.map_size, args.map_width_near,
                           args.map_width_mid, args.map_width_far, args.map_delay,
-                          tile_cache_dir, tile_dir)
+                          tile_cache_dir, tile_dir, output_root=output_root)
+        else:
+            # Walk directory tree and generate galleries
+            # walk_and_generate always returns (total_pages, metrics) and prints the
+            # metrics itself; only the page count is needed here.
+            total_pages, _ = walk_and_generate(root_path, output_root, args.thumb_size, args.force, args.random_depth, args.slideshow, args.random)
 
-    # Set web-safe permissions (dirs 755, files 644) so nginx can serve the gallery
-    fix_permissions(root_path, output_root)
+            if total_pages == 0:
+                print("\nNo directories with images or subdirectories found.")
 
-    # Restore stdout and close log file
-    if log_file:
-        sys.stdout = sys.__stdout__
-        sys.stderr = sys.__stderr__
-        log_file.close()
-    
-    return 0
+            if args.maps:
+                generate_maps(root_path, args.force, args.map_size, args.map_width_near,
+                              args.map_width_mid, args.map_width_far, args.map_delay,
+                              tile_cache_dir, tile_dir, output_root=output_root)
+
+        # Set web-safe permissions (dirs 755, files 644) so nginx can serve the gallery
+        fix_permissions(root_path, output_root)
+
+        return 0
+    finally:
+        # Restore stdout and close log file
+        if log_file:
+            sys.stdout = sys.__stdout__
+            sys.stderr = sys.__stderr__
+            log_file.close()
 
 
 if __name__ == '__main__':

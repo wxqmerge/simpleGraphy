@@ -82,7 +82,9 @@ static class Program
             Environment.Exit(1);
         }
 
-        images.Sort(StringComparer.OrdinalIgnoreCase);
+        // (No sort here: the Fisher-Yates shuffle below randomizes every
+        // permutation, so a sort would be unobservable - the one here was
+        // dead, 2026-12-19 audit.)
 
         order = new List<int>(images.Count);
         for (int i = 0; i < images.Count; i++) order.Add(i);
@@ -583,8 +585,11 @@ static class Program
                 {
                     // Fixed-path redirect page: the --app window is keyed
                     // to THIS url, so every G reloads the same window onto
-                    // the new fix.
-                    string mapPath = Path.Combine(Path.GetTempPath(), "photoshow_map.html");
+                    // the new fix. Per-process name (2026-12-19 audit): one
+                    // shared name meant concurrent viewers (and photoshow.py,
+                    // which had the same historical name) clobbered each
+                    // other's page.
+                    string mapPath = Path.Combine(Path.GetTempPath(), $"photoshow_map_{Environment.ProcessId}.html");
                     File.WriteAllText(mapPath,
                         "<!DOCTYPE html><html><head><title>photoshow GPS fix</title>"
                         + $"<meta http-equiv=\"refresh\" content=\"0; url={osm}\">"
@@ -775,7 +780,9 @@ static class Program
                     model = DecodeString(p);
                     break;
                 case 0xA405:              // FocalLengthIn35mmFilm (41989)
-                    if (p.Value != null && p.Value.Length >= 2)
+                    // Type-checked like every sibling reader (SHORT = 3);
+                    // length alone misread a BYTE-typed tag (2026-12-19 audit)
+                    if (p.Type == 3 && p.Value != null && p.Value.Length >= 2)
                         focal = $"{BitConverter.ToInt16(p.Value, 0)}mm (35mm equiv)";
                     break;
                 case 0x920A:

@@ -128,8 +128,15 @@ function Process-File {
 # Rename undated photos in a directory tree (recursively), in place.
 function Process-Directory {
     param([string]$Dir)
+    # .thumbs/.lr exclusion (2026-12-19 audit): generated trees keep their
+    # derived assets in dot-dirs that carry the Hidden attribute on Windows
+    # (skipped without -Force) but NOT on Linux-origin trees - where the walk
+    # would see them and spawn exiftool for thousands of files that can never
+    # be renamed (they carry no EXIF). No -Force added: hidden FILES
+    # elsewhere should stay out of the walk, as before.
     $files = Get-ChildItem -LiteralPath $Dir -Recurse -ErrorAction SilentlyContinue | Where-Object {
-        -not $_.PSIsContainer -and $_.Name -match $extPattern
+        -not $_.PSIsContainer -and $_.Name -match $extPattern -and
+        $_.FullName -notmatch '\\\.(thumbs|lr)\\'
     }
     foreach ($f in $files) {
         Process-File $f

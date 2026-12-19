@@ -105,12 +105,21 @@ headlessly, like every other frame.
 
 When the generator has made location snapshots for a photo (`--maps`), the
 same trio the Windows viewers draw appears here: near / mid / far squares, a
-quarter of the screen height each, stacked in the LOWER-LEFT corner
-(bottom-to-top: far, mid, near), hairline-bordered, and the photo shifted
-right so the squares clear it as far as the free space allows. The files are
-read from `.thumbs/<stem>_<ext>_map_near.jpg` / `_mid` / `_far` beside the
-photo; a missing tier simply draws no square. `--verbose` says which tiers
-were found.
+quarter of the screen height each, hairline-bordered. The arrangement depends
+on the photo (owner ruling 2026-12-19):
+
+- **width-limited photo** (touches both sides, black bars top and bottom): a
+  bottom BAND - overlay text bottom-left, the squares in ONE ROW across the
+  bottom to the right of the text, and the photo lifted until its bottom
+  clears the band (when the free vertical space allows).
+- **every other photo**: the squares stack three-deep in the LOWER-LEFT
+  corner (bottom-to-top: far, mid, near) and the photo shifts right so they
+  clear it as far as the free space allows.
+
+The files are read from `.thumbs/<stem>_<ext>_map_near.jpg` / `_mid` / `_far`
+beside the photo; a missing tier simply draws no square (the ladder shrinks,
+then drops far, then goes near-only). `--verbose` says which tiers were
+found.
 
 Each photo is shown letterboxed on black with these lines over it, white text
 on a dark drop shadow, because a line that crosses a bright sky is unreadable
@@ -157,18 +166,21 @@ in their own overlay)
 | `--font FILE` | TrueType file; defaults to DejaVu, then Liberation |
 | `--text-size PX` | overlay font size; default is screen height / 80 (27 px on 4K) |
 
-The overlay sits top-left and prints the path **inside-out**: the filename, then
-its directory, then each level above it, then the start directory from the
-command line. What tells two photos apart is at the END of the path, so that is
-the line at the top, and giving the start dir its own line keeps the block the
-same height however deep the tree gets:
+The overlay prints the path **inside-out**: the filename, then its directory,
+then each level above it, then the start directory from the command line.
+What tells two photos apart is at the END of the path, so that is the line at
+the top, and every level - including the start dir - gets its own line:
 
 ```
 20241125_105419.jpg
 241125_Fort_Flagler/
 24_ramblers/
-/data/www/www_sothh/galleries
+www_sothh/
+/data/www/
 ```
+
+The block sits top-left normally, and bottom-left for width-limited photos
+(the bottom-band arrangement above, owner ruling 2026-12-19).
 
 Started as `photoshow .` from inside the album, the `./` is dropped from the
 levels and the last line shows the real directory you are standing in rather

@@ -237,7 +237,9 @@ def main():
               f"{len(jpeg_in_heic)} named .heic that are really JPEG")
     if not sources and not heif_in_jpg and not jpeg_in_heic:
         print('Nothing to do.')
-        return 2
+        # A successful no-op is 0: this repo uses 2 for missing-tree
+        # failures elsewhere (2026-12-19 audit)
+        return 0
     print(f"mode             : {'APPLY' if apply_ else 'dry-run'}"
           f"  quality {a.quality}  jobs {a.jobs}"
           + ('  delete-source' if a.delete_source else '')
@@ -270,6 +272,11 @@ def main():
         rename_into(p, '.HEIC', 'HEIF content wearing a .jpg name', True)
     for p in jpeg_in_heic:
         rename_into(p, '.jpg', 'JPEG content wearing a .heic name', False)
+    # Re-total AFTER the fix-ext renames appended their files to `sources`,
+    # so the final "from X MB" summary is not an undercount (2026-12-19
+    # audit; dry-run renames do not append, and the count only feeds the
+    # display line).
+    total_in = sum(p.stat().st_size for p in sources if p.exists())
 
     todo = sources[:a.max] if a.max else sources
     jobs = [(str(s), a.quality, apply_) for s in todo]

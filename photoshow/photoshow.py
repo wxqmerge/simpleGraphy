@@ -64,6 +64,13 @@ try:
 except ImportError as exc:
     sys.exit(f"needs Pillow (PYTHONPATH=~/heic_tools/lib): {exc}")
 
+# Pillow's decompression-bomb guard (default ~179 MP) rejects genuine
+# panorama-scale photos - the owner's tree has real 185 MP files (the same
+# limit export_fullhd.py had to raise). A slideshow shows the owner's own
+# photos; refusing them because a thumbnail-sized default says "bomb" is
+# the wrong trade (2026-12-19 audit).
+Image.MAX_IMAGE_PIXELS = 400_000_000
+
 try:                                     # optional: HEIC support
     import pillow_heif
     pillow_heif.register_heif_opener()
@@ -426,8 +433,11 @@ class SDL2:
     def pump(self):
         """Yield ('quit',) / ('key', sym, repeat) / ('mouse', button) /
         ('window', ev, w, h) for pending events. SDL_Event is 56 bytes; fields
-        come out at the offsets from SDL_events.h, unpacked explicitly (little-
-        and big-endian both work because SDL uses the native order)."""
+        come out at the offsets from SDL_events.h, unpacked explicitly with
+        '<' - i.e. LITTLE-ENDIAN ONLY (the old docstring claimed native order
+        worked both ways; every unpack is forced LE, 2026-12-19 audit). Fine
+        for every platform SDL actually ships on; a big-endian box would need
+        the format char switched to '>'."""
         while True:
             n = self.lib.SDL_PollEvent(ctypes.byref(self.event))
             if not n:
@@ -510,9 +520,11 @@ def load_maps(photo_path):
     for tier in ('near', 'mid', 'far'):
         p = os.path.join(folder, '.thumbs', f'{key}_map_{tier}.jpg')
         try:
-            img = Image.open(p)
-            img.load()
-            trio.append(img.convert('RGB'))
+            # Context manager: the opened file was only released by GC before
+            # (transient fd leak per tier, 2026-12-19 audit)
+            with Image.open(p) as img:
+                img.load()
+                trio.append(img.convert('RGB'))
         except Exception:
             trio.append(None)
     return tuple(trio)
@@ -754,6 +766,9 @@ def load_oriented(path, want):
             elif im.mode != 'RGB':
                 im = im.convert('RGB')
             return im.convert('RGBA')
+    # Unreachable in practice: attempt 1 always returns (the `continue`
+    # above is gated on attempt == 0). Kept as a tripwire only if the loop
+    # shape ever changes.
     raise ValueError(f'could not decode {path}')
 
 
@@ -770,14 +785,27 @@ def path_lines(path, root=None):
     Slideshow runs are usually started from inside the album as `photoshow .`,
     so '.' is resolved to the real directory it stands for: '.' on its own
     tells you nothing."""
+    # Platform separators only (2026-12-19 audit): a backslash is a legal
+    # filename character on POSIX, so it must not be treated as a separator
+    # or stripped there - the old code did both unconditionally.
+    seps = [os.sep] + ([os.altsep] if os.altsep else [])
+
+    def _norm(p):
+        for s in seps:
+            p = p.replace(s, '/')
+        return p
+
     disp = path
     if root:
-        r = root.replace('\\', '/').rstrip('/')
+        r = root
+        for s in seps:
+            r = r.rstrip(s)
+        r = _norm(r)
         if r == '.':
             disp = os.path.abspath(path)
         # else: disp stays as given - the start dir is part of the display
         # path now, so its prefix must not be stripped.
-    parts = [p for p in disp.replace('\\', '/').split('/') if p and p != '.']
+    parts = [p for p in _norm(disp).split('/') if p and p != '.']
     if not parts:
         return [path]
     # A drive letter ('D:') is a line of its own without a trailing slash;
@@ -805,7 +833,30 @@ def pick_font(path, size):
             return ImageFont.truetype(p, size)
         except OSError:
             continue
+    # Pillow's default bitmap font. On Pillow < 10.1 it has NEITHER .size NOR
+    # getlength, so callers must go through _font_px/_text_w instead of those
+    # attributes (2026-12-19 audit: on the gallery box's 9.0.1 the advertised
+    # no-TTF fallback raised AttributeError on the first frame - the HELP_LINES
+    # comment below reasons about a fallback that could never execute).
     return ImageFont.load_default()
+
+
+_DEFAULT_FONT_PX = 11  # Pillow's load_default() bitmap font is 11 px tall (<10.1)
+
+
+def _font_px(font):
+    """Font pixel height, falling back to the bitmap font's real height when
+    the font object does not report .size (Pillow <10.1)."""
+    return getattr(font, 'size', None) or _DEFAULT_FONT_PX
+
+
+def _text_w(font, line):
+    """Rendered width of one line; ~0.6 em/char estimate when the font has no
+    getlength (bitmap fallback, Pillow <10.1)."""
+    getlength = getattr(font, 'getlength', None)
+    if getlength is None:
+        return int(0.6 * _font_px(font) * len(line))
+    return getlength(line)
 
 
 def parse_geometry(s):
@@ -837,7 +888,7 @@ def compose(canvas, lines, font, pad, offsets, shadow_rgb, y0=None):
     layer = Image.new('RGBA', canvas.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     y = pad if y0 is None else y0
-    step = font.size + 4
+    step = _font_px(font) + 4
     for line in lines:
         for ox, oy in offsets:
             d.text((pad + ox, y + oy), line, font=font, fill=shadow_rgb)
@@ -876,7 +927,7 @@ HELP_LINES = (
 def compose_help(canvas, lines, font, pad, offsets, target):
     """The help panel: a dark band across the middle of the screen with the
     key list on it, readable over any photo."""
-    step = font.size + 4
+    step = _font_px(font) + 4
     block = step * len(lines)
     y0 = max(pad, (target[1] - block) // 2)
     band = Image.new('RGBA', canvas.size, (0, 0, 0, 0))
@@ -922,27 +973,31 @@ def resample_for(src, dst):
 # drop far (mid+near), then near-only, then skip. Returns None when there is no
 # room at all, else (size, x0, y, count, gap); count: 1 = near only,
 # 2 = mid+near, 3 = all three.
+def _fit_ladder(s, avail, gap, floor):
+    """The shrink-to-fit ladder both arrangements share (2026-12-19 audit:
+    the four steps were duplicated near-verbatim between row and stack - and
+    the C# pair carries the same two copies). Base size fits all three, or
+    shrink to fit, or drop far (mid+near), or near-only, or nothing."""
+    if 3 * s + 2 * gap <= avail:
+        return s, 3
+    s2 = (avail - 2 * gap) // 3                    # shrink to fit all three
+    if s2 >= floor:
+        return s2, 3
+    s3 = min(s, (avail - gap) // 2)                # drop far: mid+near
+    if s3 >= floor:
+        return s3, 2
+    s4 = min(s, avail)                             # near only
+    if s4 >= floor:
+        return s4, 1
+    return 0, 0
+
+
 def map_layout_row(cw, ch, text_w, text_h, pad):
     gap = pad
     floor = ch // 16                               # shrink-to-fit floor
     avail = cw - text_w - 3 * pad                  # row width right of text
     s = min(ch // 4, avail)                        # quarter height per box
-    size = count = 0
-    if s >= floor:
-        if 3 * s + 2 * gap <= avail:
-            size, count = s, 3
-        else:
-            s2 = (avail - 2 * gap) // 3            # shrink to fit all three
-            if s2 >= floor:
-                size, count = s2, 3
-            else:
-                s3 = min(s, (avail - gap) // 2)    # drop far: mid+near
-                if s3 >= floor:
-                    size, count = s3, 2
-                else:
-                    s4 = min(s, avail)             # near only
-                    if s4 >= floor:
-                        size, count = s4, 1
+    size, count = _fit_ladder(s, avail, gap, floor) if s >= floor else (0, 0)
     if count == 0:
         return None
     return size, pad + text_w + gap, ch - pad - size, count, gap
@@ -962,24 +1017,12 @@ def map_layout_stack(cw, ch, iw, ih, text_bottom, pad):
     floor = ch // 16                               # shrink-to-fit floor
     centered = (cw - iw) // 2                      # photo x, unshifted
     s = min(ch // 4, cw - 2 * pad)                 # quarter height per box
-    size = count = 0
     if s >= floor:
         top = text_bottom + gap
         avail = ch - top - pad
-        if 3 * s + 2 * gap <= avail:
-            size, count = s, 3
-        else:
-            s2 = (avail - 2 * gap) // 3            # shrink to fit all three
-            if s2 >= floor:
-                size, count = s2, 3
-            else:
-                s3 = min(s, (avail - gap) // 2)    # drop far: mid+near
-                if s3 >= floor:
-                    size, count = s3, 2
-                else:
-                    s4 = min(s, avail)             # near only
-                    if s4 >= floor:
-                        size, count = s4, 1
+        size, count = _fit_ladder(s, avail, gap, floor)
+    else:
+        size = count = 0
     if count == 0:
         return None
     if count == 3:
@@ -1000,40 +1043,38 @@ def map_layout_stack(cw, ch, iw, ih, text_bottom, pad):
         centered + min(max(0, want), room)
 
 
-def compose_maps_row(canvas, maps, box):
-    """The squares themselves: the row laid left to right after the text block,
-    each loaded tier stretched into its box with a hairline border, so a bright
-    map edge still reads against a bright photo (Windows parity:
-    DrawMapSquare). Maps are generated square, so the stretch carries no aspect
-    distortion. A tier the layout dropped (or a missing file) draws nothing."""
-    size, x0, y, count, gap = box
+def _paint_map_squares(canvas, maps, size, spots):
+    """One painter for both arrangements: each (tier, x, y) spot stretched
+    into its box with a hairline border, so a bright map edge still reads
+    against a bright photo (Windows parity: DrawMapSquare). Maps are
+    generated square, so the stretch carries no aspect distortion. A tier
+    that is None draws nothing (2026-12-19 audit: row and stack carried the
+    identical paste+border body)."""
     d = ImageDraw.Draw(canvas)
-    for i in range(count):
+    for i, x, y in spots:
         img = maps[i]
         if img is None:
             continue
-        x = x0 + i * (size + gap)
         canvas.paste(img.resize((size, size), resample_for(img.size, (size, size))),
                      (x, y))
         d.rectangle([x, y, x + size - 1, y + size - 1],
                     outline=(255, 255, 255, 200), width=1)
+
+
+def compose_maps_row(canvas, maps, box):
+    """The squares themselves: the row laid left to right after the text block."""
+    size, x0, y, count, gap = box
+    _paint_map_squares(canvas, maps, size,
+                       [(i, x0 + i * (size + gap), y) for i in range(count)])
 
 
 def compose_maps_stack(canvas, maps, box):
     """The 2026-12-17 stack: bottom-to-top far/mid/near in the lower-left
-    corner, same painter body the row version started from."""
+    corner."""
     size, x, near_y, mid_y, far_y, count, _ = box
-    d = ImageDraw.Draw(canvas)
-    for i, y in enumerate((near_y, mid_y, far_y)):
-        if i >= count:
-            break
-        img = maps[i]
-        if img is None:
-            continue
-        canvas.paste(img.resize((size, size), resample_for(img.size, (size, size))),
-                     (x, y))
-        d.rectangle([x, y, x + size - 1, y + size - 1],
-                    outline=(255, 255, 255, 200), width=1)
+    ys = (near_y, mid_y, far_y)
+    _paint_map_squares(canvas, maps, size,
+                       [(i, x, ys[i]) for i in range(min(count, len(ys)))])
 
 
 def render_frame(photo, path, index, total, info, paused, font, target, fill=False,
@@ -1058,10 +1099,10 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
     if paused and not hide_text:
         lines.append('[PAUSED]')
         lines.append('? = help')
-    pad = max(8, font.size // 3)
-    step = font.size + 4
+    pad = max(8, _font_px(font) // 3)
+    step = _font_px(font) + 4
     text_h = len(lines) * step
-    text_w = int(max(font.getlength(l) for l in lines)) if lines else 0
+    text_w = int(max(_text_w(font, l) for l in lines)) if lines else 0
 
     # The drawn photo's size decides which arrangement runs: width-limited
     # (touches both sides, black bars top and bottom) gets the bottom band;
@@ -1070,7 +1111,11 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
         iw, ih = target if fill else fit_size(photo.size, target)
     else:
         iw, ih = 0, 0
-    wide = photo is not None and not fill and iw == tw and ih < th
+    # `iw >= tw - 1`, not `iw == tw`: fit_size truncates, and for width-
+    # limited photos int(pw * (tw/pw)) lands on tw-1 for ~7% of realistic
+    # size combos (measured 2026-12-19 audit, e.g. 1205x542 on 3840x2160),
+    # which used to send genuinely width-limited photos to the stack.
+    wide = photo is not None and not fill and iw >= tw - 1 and ih < th
     row_box = stack_box = None
     if maps and any(maps) and photo is not None:
         if wide:
@@ -1104,7 +1149,7 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
                          (photo_x, photo_y))
     # The shadow is drawn by stamping the text a few pixels off-centre, so the
     # offsets have to follow the font size or small text looks smudged.
-    k = max(1, font.size // 20)
+    k = max(1, _font_px(font) // 20)
     offsets = ((k, k), (-k, k), (k, -k), (-k, -k), (0, k + 1))
     # Bottom-left anchor on the wide branch: the last line's bottom sits at
     # th - pad; the 2026-12-17 arrangement keeps the block top-left.
@@ -1162,7 +1207,18 @@ def open_folder(path, use_clipboard):
 # it: repeated G presses move the pin in the same window instead of
 # stacking tabs. Any browser can still claim geo: (GPXSee) or take a
 # plain xdg-open tab as before.
-APP_MAP_PATH = os.path.join(tempfile.gettempdir(), 'photoshow_map.html')
+#
+# The path is fixed PER PROCESS (2026-12-19 audit): one name for every run
+# meant concurrent viewers - and the Windows pair, which uses the same
+# historical name - clobbered each other's page, and the reused window then
+# followed whichever viewer pressed G last. Per-pid keeps the within-run
+# window reuse and gives each process its own page. The write also uses
+# O_NOFOLLOW where the platform has it, so a pre-planted symlink in the
+# world-writable temp dir cannot turn the write into a clobber.
+def app_map_path():
+    return os.path.join(tempfile.gettempdir(), f'photoshow_map_{os.getpid()}.html')
+
+
 APP_BROWSERS = ('brave-browser', 'brave', 'google-chrome',
                 'google-chrome-stable', 'chromium-browser', 'chromium',
                 'microsoft-edge', 'msedge')
@@ -1175,12 +1231,16 @@ def app_map_uri(target, lat, lon):
             f'<meta http-equiv="refresh" content="0; url={target}">'
             f'</head><body>GPS fix {lat:.8g}, {lon:.8g}: '
             f'<a href="{target}">OpenStreetMap</a></body></html>')
+    page = app_map_path()
     try:
-        with open(APP_MAP_PATH, 'w', encoding='utf-8') as fh:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        flags |= getattr(os, 'O_NOFOLLOW', 0)   # no-op where absent (Windows)
+        fd = os.open(page, flags, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
             fh.write(html)
     except OSError:
         return None
-    path = os.path.abspath(APP_MAP_PATH).replace('\\', '/')
+    path = os.path.abspath(page).replace('\\', '/')
     return ('file:///' + path) if path[1:2] == ':' else ('file://' + path)
 
 
@@ -1396,12 +1456,20 @@ def main(argv=None):
     if a.shot:
         w, h = parse_geometry(a.geometry) or (1280, 720)
         target = (w, h)
-        photo, info = load_and_info(images[pos], max(w, h))
-        maps = load_maps(images[pos])
-        font = pick_font(a.font, overlay_font_size(a.text_size, h))
-        frame = render_frame(photo, images[pos], pos, len(images), info, True,
-                             font, target, a.fill, root, a.keys, maps)
-        frame.convert('RGB').save(a.shot)
+        # Guarded like every other image path: a corrupt/oversized photo or
+        # an unwritable --shot target is a clean error, not a traceback
+        # (2026-12-19 audit - this was the one unguarded load/save).
+        try:
+            photo = load_oriented(images[pos], max(w, h))
+            info = build_info(images[pos], photo.size)
+            maps = load_maps(images[pos])
+            font = pick_font(a.font, overlay_font_size(a.text_size, h))
+            frame = render_frame(photo, images[pos], pos, len(images), info, True,
+                                 font, target, a.fill, root, a.keys, maps)
+            frame.convert('RGB').save(a.shot)
+        except Exception as exc:
+            print(f'--shot failed: {type(exc).__name__}: {exc}', file=sys.stderr)
+            return 1
         print(f'wrote {a.shot} ({w}x{h}) showing {images[pos]}')
         return 0
 
@@ -1579,11 +1647,18 @@ def main(argv=None):
             photo, info = None, [f'Cannot load: {os.path.basename(images[i])}']
             maps = (None, None, None)
 
+    def current_frame():
+        """The ONE render_frame call site: the P screenshot must reproduce
+        what is on screen, so screen and shot go through here (2026-12-19
+        audit: the 12-argument call was duplicated, and a new kwarg added to
+        one site and forgotten in the other drifts silently)."""
+        return render_frame(photo, images[pos], pos, len(images), info,
+                            not is_playing, font, (sw, sh), fill_mode, root,
+                            help_on, None if hide_maps else maps,
+                            hide_text=hide_text)
+
     def draw():
-        frame = render_frame(photo, images[pos], pos, len(images), info,
-                             not is_playing, font, (sw, sh), fill_mode, root,
-                             help_on, None if hide_maps else maps,
-                             hide_text=hide_text)
+        frame = current_frame()
         sdl.show(frame)
         sdl.title(f'{title} - {name} - {os.path.basename(images[pos])} '
                   f'({pos + 1}/{len(images)})')
@@ -1613,10 +1688,7 @@ def main(argv=None):
             stem = os.path.splitext(os.path.basename(images[pos]))[0]
             out = os.path.join(out_dir, time.strftime('%Y%m%d-%H%M%S')
                                + '_' + stem + '.png')
-            frame = render_frame(photo, images[pos], pos, len(images), info,
-                                 not is_playing, font, (sw, sh), fill_mode,
-                                 root, help_on, None if hide_maps else maps,
-                                 hide_text=hide_text)
+            frame = current_frame()
             frame.convert('RGB').save(out)
             print(f'  screenshot saved: {out} ({sw}x{sh}) showing '
                   f'{os.path.basename(images[pos])}', flush=True)
@@ -1745,6 +1817,10 @@ def main(argv=None):
                     else:
                         print(f'  one display only: {name}')
                     draw()
+                    # open_on + load_at + draw can outlast the interval; without
+                    # the reset the first tick after a slow switch would advance
+                    # a slide immediately (2026-12-19 audit)
+                    last = time.monotonic()
                 elif key in (101,):                     # 'e' - open the folder
                     is_playing = False
                     open_folder(images[pos], sdl.clipboard)
@@ -1884,6 +1960,17 @@ def main(argv=None):
                               f'the resize; re-asserted fullscreen {sw}x{sh}',
                               flush=True)
                     draw()            # resync the held frame
+            elif not sdl._setfs or not sdl.win:
+                # No way to re-assert (the SDL_SetWindowFullscreen declaration
+                # is missing, or the window is gone): probing every second for
+                # the whole session could never resolve anything (2026-12-19
+                # audit). Say so once and stand down.
+                if a.verbose:
+                    print('  note: surface anomaly cannot be re-asserted '
+                          '(no SDL_SetWindowFullscreen / no window); standing '
+                          'down', flush=True)
+                poke_at = 0.0
+                stubborn = None
             else:
                 poke_at = now + 1.0               # cooling down; retry later
 
@@ -1896,11 +1983,6 @@ def main(argv=None):
 
     sdl.close()
     return 0
-
-
-def load_and_info(path, want):
-    photo = load_oriented(path, want)
-    return photo, build_info(path, photo.size)
 
 
 if __name__ == '__main__':

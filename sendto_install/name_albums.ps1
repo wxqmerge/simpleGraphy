@@ -415,7 +415,9 @@ if (-not $go) {
 }
 
 $mapPath = Join-Path $env:TEMP ("name_albums_" + (Get-Date -Format 'yyyyMMdd-HHmmss') + ".csv")
-$rows = foreach ($p in $todo) { [pscustomobject]@{ old = $p.Old; new = $p.New } }
+# dir column: with multiple -Paths folders the undo map could not say WHICH
+# folder each zip came from (2026-12-19 audit)
+$rows = foreach ($p in $todo) { [pscustomobject]@{ old = $p.Old; new = $p.New; dir = $p.File.DirectoryName } }
 $rows | Export-Csv -LiteralPath $mapPath -NoTypeInformation
 
 $done = 0

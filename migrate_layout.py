@@ -81,7 +81,10 @@ def collect_moves(dirpath, stats):
     if lr_dir.is_dir():
         try:
             lr_entries = sorted(os.scandir(lr_dir), key=lambda e: e.name.lower())
-        except (PermissionError, OSError):
+        except (PermissionError, OSError) as e:
+            # Silent skip used to leave files behind with no hint in the
+            # report (2026-12-19 audit)
+            stats['warnings'].append(f"cannot read {lr_dir}: {e}")
             lr_entries = []
         for entry in lr_entries:
             if entry.is_file():
@@ -92,7 +95,8 @@ def collect_moves(dirpath, stats):
     # 3) retired .caption sidecars (nothing reads them anymore)
     try:
         dir_entries = sorted(os.scandir(dirpath), key=lambda e: e.name.lower())
-    except (PermissionError, OSError):
+    except (PermissionError, OSError) as e:
+        stats['warnings'].append(f"cannot read {dirpath}: {e}")
         dir_entries = []
     for entry in dir_entries:
         if entry.is_file() and entry.name.endswith('.caption'):
@@ -195,8 +199,10 @@ Examples:
                     stats['lr_dirs'] -= 1
                 else:
                     stats['lr_dirs_remaining'] += 1
-            except (PermissionError, OSError):
-                stats['lr_dirs_remaining'] += 1
+            except (PermissionError, OSError) as e:
+                # "could not check" is not "still holding files" - don't
+                # conflate the two in the report (2026-12-19 audit)
+                stats['warnings'].append(f"cannot check {lr_dir}: {e}")
 
     # Report
     print(f"\nCovers to move:     {stats['counts']['cover']}")

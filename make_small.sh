@@ -1,3 +1,7 @@
+#!/bin/bash
+# Downscale top-level JPG/HEIC into ./small. The active resize is
+# -resize 3060x3060 (longest side 3060px); the percentage form below was
+# the original experiment and is kept only as history.
 #find . \( -iname "*.JPG" -o -iname "*.HEIC" \) -exec convert {} -resize 30% ../$DIRNAME/{} \;
 
 #DIRNAME=$(basename $(pwd))
