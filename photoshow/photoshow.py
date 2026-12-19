@@ -909,28 +909,23 @@ def resample_for(src, dst):
     return Image.LANCZOS if dst[0] < src[0] and dst[1] < src[1] else Image.BILINEAR
 
 
-# Geometry for the snapshot squares (owner ruling 2026-12-17, revised after
-# owner eyes-on, then extended to the 3-box spec) - a port of the Windows
-# MapLayout, rule for rule: each square is ch/4, stacked three-deep in the
-# LOWER-LEFT corner - bottom-anchored at pad, bottom-to-top far/mid/near; the
-# overlay text stays top-left. Ruling A: squares riding over the image is
-# fine. Ruling B: shift the photo right so the squares clear it, as far as
-# the free right space allows - the photo never leaves the screen. Pure and
-# static. Ladder: base ch/4; the zone between the text block and the screen
-# bottom decides FIT only - shrink-to-fit all three with floor ch/16, then
-# drop far (mid+near), then near-only, then skip. Returns None when there is
-# no room at all (caller keeps the photo centred), else
-# (size, x, near_y, mid_y, far_y, count, photo_x); count: 1 = near only,
+# Geometry for the snapshot squares (owner ruling 2026-12-19, superseding the
+# 2026-12-17 lower-left stack + right-shift): the overlay text sits bottom-left,
+# the squares form ONE ROW across the bottom to the right of the text block,
+# and the photo lifts until its bottom clears the band - but only when the free
+# vertical space allows; a photo taller than the band stays centred and the
+# band rides over it (ruling A). Ladder within the row: base ch/4, width-limited
+# to the space right of the text; shrink-to-fit all three with floor ch/16, then
+# drop far (mid+near), then near-only, then skip. Returns None when there is no
+# room at all, else (size, x0, y, count, gap); count: 1 = near only,
 # 2 = mid+near, 3 = all three.
-def map_layout(cw, ch, iw, ih, text_bottom, pad):
+def map_layout(cw, ch, text_w, text_h, pad):
     gap = pad
     floor = ch // 16                               # shrink-to-fit floor
-    centered = (cw - iw) // 2                      # photo x, unshifted
-    s = min(ch // 4, cw - 2 * pad)                 # quarter height per box
+    avail = cw - text_w - 3 * pad                  # row width right of text
+    s = min(ch // 4, avail)                        # quarter height per box
     size = count = 0
     if s >= floor:
-        top = text_bottom + gap
-        avail = ch - top - pad
         if 3 * s + 2 * gap <= avail:
             size, count = s, 3
         else:
@@ -947,38 +942,22 @@ def map_layout(cw, ch, iw, ih, text_bottom, pad):
                         size, count = s4, 1
     if count == 0:
         return None
-    if count == 3:
-        far_y = ch - pad - size                    # far's bottom at ch - pad
-        mid_y = far_y - gap - size
-        near_y = mid_y - gap - size
-    elif count == 2:
-        mid_y = ch - pad - size
-        near_y = mid_y - gap - size
-        far_y = 0
-    else:
-        near_y = mid_y = far_y = ch - pad - size   # near only, same anchor
-    # Ruling B: shift right until the squares' right edge + a pad gap clear
-    # the photo; capped at the free right space (= bar width).
-    want = pad + size + pad - centered
-    room = cw - iw - centered
-    return size, pad, near_y, mid_y, far_y, count, \
-        centered + min(max(0, want), room)
+    return size, pad + text_w + gap, ch - pad - size, count, gap
 
 
 def compose_maps(canvas, maps, box):
-    """The squares themselves: each loaded tier stretched into its box with a
-    hairline border, so a bright map edge still reads against a bright photo
-    (Windows parity: DrawMapSquare). Maps are generated square, so the
-    stretch carries no aspect distortion. A tier the layout dropped (or a
-    missing file) draws nothing."""
-    size, x, near_y, mid_y, far_y, count, _ = box
+    """The squares themselves: the row laid left to right after the text block,
+    each loaded tier stretched into its box with a hairline border, so a bright
+    map edge still reads against a bright photo (Windows parity:
+    DrawMapSquare). Maps are generated square, so the stretch carries no aspect
+    distortion. A tier the layout dropped (or a missing file) draws nothing."""
+    size, x0, y, count, gap = box
     d = ImageDraw.Draw(canvas)
-    for i, y in enumerate((near_y, mid_y, far_y)):
-        if i >= count:
-            break
+    for i in range(count):
         img = maps[i]
         if img is None:
             continue
+        x = x0 + i * (size + gap)
         canvas.paste(img.resize((size, size), resample_for(img.size, (size, size))),
                      (x, y))
         d.rectangle([x, y, x + size - 1, y + size - 1],
@@ -988,26 +967,36 @@ def compose_maps(canvas, maps, box):
 def render_frame(photo, path, index, total, info, paused, font, target, fill=False,
                  root=None, help_on=False, maps=None):
     """Place the photo inside `target` - letterboxed, or with `fill` cropped
-    centred to the screen aspect - on black, then overlay the text, then the
-    location-snapshot squares (owner ruling 2026-12-17: lower-left stack, the
-    photo shifted right so the squares clear it where the free space allows),
-    then the help panel last. Paused adds its two lines to the top block."""
+    centred to the screen aspect - on black, then the overlay text bottom-left
+    and the snapshot row across the bottom (owner ruling 2026-12-19: the photo
+    lifts until its bottom clears that band, but only when the free vertical
+    space allows; a photo taller than the band stays centred and the band
+    rides over it), then the help panel last. Paused adds its two lines to the
+    text block."""
     tw, th = target
     lines = path_lines(path, root) + [f'{index + 1}/{total}'] + info
     if paused:
         lines.append('[PAUSED]')
         lines.append('? = help')
     pad = max(8, font.size // 3)
+    step = font.size + 4
+    text_h = len(lines) * step
+    text_w = int(max(font.getlength(l) for l in lines))  # int: feeds paste boxes
 
-    # The drawn photo's size decides the layout (Windows is fit-only; here
-    # fill covers the screen, which leaves the squares no shift room - they
-    # ride the photo, ruling A).
+    # The drawn photo's size decides the lift (Windows is fit-only; here fill
+    # covers the screen, which leaves the band no room - it rides the photo,
+    # ruling A).
     if photo is not None:
         iw, ih = target if fill else fit_size(photo.size, target)
     else:
         iw, ih = 0, 0
-    box = map_layout(tw, th, iw, ih, pad + len(lines) * (font.size + 4), pad) \
+    box = map_layout(tw, th, text_w, text_h, pad) \
         if maps and any(maps) and photo is not None else None
+    size = box[0] if box else 0
+    band_top = th - pad - max(text_h, size)
+    photo_y = (th - ih) // 2
+    if band_top - ih >= 0:
+        photo_y = min(photo_y, band_top - ih)
 
     canvas = Image.new('RGBA', target, (0, 0, 0, 255))
     if photo is not None:
@@ -1022,14 +1011,15 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
             canvas.paste(src.resize(target, resample_for(src.size, target)), (0, 0))
         else:
             nw, nh = iw, ih
-            photo_x = box[6] if box else (tw - nw) // 2
             canvas.paste(photo.resize((nw, nh), resample_for(photo.size, (nw, nh))),
-                         (photo_x, (th - nh) // 2))
+                         ((tw - nw) // 2, photo_y))
     # The shadow is drawn by stamping the text a few pixels off-centre, so the
     # offsets have to follow the font size or small text looks smudged.
     k = max(1, font.size // 20)
     offsets = ((k, k), (-k, k), (k, -k), (-k, -k), (0, k + 1))
-    canvas = compose(canvas, lines, font, pad, offsets, (0, 0, 0, 215))
+    # Bottom-left anchor: the last line's bottom sits at th - pad.
+    canvas = compose(canvas, lines, font, pad, offsets, (0, 0, 0, 215),
+                     y0=th - pad - text_h + 4)
     if box:
         compose_maps(canvas, maps, box)
     if help_on:
