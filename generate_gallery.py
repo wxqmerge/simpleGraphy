@@ -2273,6 +2273,13 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             display: flex;
             flex-direction: column;
         }}
+
+        /* Portrait puts the EXIF panel in-flow as a left column, exactly
+           where the absolutely-positioned corner text lives - clear it
+           (owner's eyes-on 2026-12-19: text-on-text overlap). */
+        .lightbox.portrait .lightbox-infotext {{
+            left: 308px;
+        }}
         
         .lightbox.portrait .lightbox-image-container {{
             display: flex;
@@ -2560,6 +2567,10 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
              
              .lightbox.portrait .lightbox-exif {{
                  width: 180px;
+             }}
+
+             .lightbox.portrait .lightbox-infotext {{
+                 left: 208px;
              }}
           }}
         
@@ -3212,8 +3223,13 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         }}
         
         function startSlideshowTimer() {{
-            if (slideshowInterval) return;
-            
+            // Always recreate, never inherit: a still-running interval
+            // carries elapsed close to pace from the previous session,
+            // and inheriting that phase would fire the next slide right
+            // away after a fresh start. stopSlideshowTimer also zeroes
+            // the progress bar.
+            stopSlideshowTimer();
+
             let elapsed = 0;
             const step = 50;  // Update every 50ms
             
