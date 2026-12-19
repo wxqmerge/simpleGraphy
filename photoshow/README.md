@@ -133,7 +133,8 @@ IMG_2642.jpg
 26_ramblers/
 galleries/
 www_sothh/
-/data/www
+www/
+data/
 7/120
 4032x3024
 3.1 MB
@@ -176,7 +177,8 @@ the top, and every level - including the start dir - gets its own line:
 241125_Fort_Flagler/
 24_ramblers/
 www_sothh/
-/data/www/
+www/
+data/
 ```
 
 The block sits top-left normally, and bottom-left for width-limited photos

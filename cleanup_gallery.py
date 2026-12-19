@@ -129,9 +129,11 @@ def collect_expected(dirpath):
             'unknown_dir_thumbs': unknown_dir_thumbs, 'source_count': source_count}
 
 
-# Suffixes of every file the generator owns in .thumbs/ - the single list the
-# orphan scanners and the --all sweep both key off (2026-12-19 audit: the
-# three scanners were near-identical copies that had already drifted).
+# Suffixes of every file the generator owns in .thumbs/ (2026-12-19 audit:
+# the three orphan scanners were near-identical copies that had already
+# drifted). DERIVED_SUFFIXES drives the --all sweep; the individual orphan
+# scanners pass the matching per-kind tuples below (_thumb.jpg / _LR.jpg /
+# _MAP_SUFFIXES) - keep them in sync with this list when adding a kind.
 _MAP_SUFFIXES = ('_map_near.jpg', '_map_mid.jpg', '_map_far.jpg')
 DERIVED_SUFFIXES = ('_thumb.jpg', '_LR.jpg') + _MAP_SUFFIXES
 

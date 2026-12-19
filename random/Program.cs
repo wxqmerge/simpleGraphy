@@ -780,8 +780,10 @@ static class Program
                     model = DecodeString(p);
                     break;
                 case 0xA405:              // FocalLengthIn35mmFilm (41989)
-                    // Type-checked like every sibling reader (SHORT = 3);
-                    // length alone misread a BYTE-typed tag (2026-12-19 audit)
+                    // Type-checked like every NUMERIC sibling reader
+                    // (SHORT = 3); length alone misread a BYTE-typed tag
+                    // (2026-12-19 audit). The string readers don't need it:
+                    // they can't suffer the width-misread class.
                     if (p.Type == 3 && p.Value != null && p.Value.Length >= 2)
                         focal = $"{BitConverter.ToInt16(p.Value, 0)}mm (35mm equiv)";
                     break;

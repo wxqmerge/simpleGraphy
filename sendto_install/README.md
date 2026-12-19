@@ -57,12 +57,16 @@ size, file size, camera, focal length, aperture, shutter speed, ISO and
 exposure bias — as white text over a drop shadow, so it stays readable on
 bright skies as well as dark foregrounds. Missing tags are simply left out; a
 photo with a GPS fix ends the block with a bare `GPS` marker (the coordinates
-themselves are never drawn). Keys: `Space` play/pause, `Left`/`Right` step,
-`S` next screen, `E` open the current photo in Explorer with it selected,
-`G` pauses and shows the photo's GPS fix (GPXSee via `geo:` when installed;
-otherwise OpenStreetMap, which with a Chrome-family browser opens in one
-reused window that every later `G` re-navigates), `?` or `H` the help panel, `Esc` quit. Mouse: left/right
-click steps and copies the path; clicking pauses.
+themselves are never drawn). Width-limited photos (panoramas) move the text
+to the bottom-left with the map-snapshot row across the bottom instead.
+Keys: `Space` play/pause, `Left`/`Right` step, `S` next screen, `E` open the
+current photo in Explorer with it selected, `G` pauses and shows the photo's
+GPS fix (GPXSee via `geo:` when installed; otherwise OpenStreetMap, which
+with a Chrome-family browser opens in one reused window that every later `G`
+re-navigates), `P` screenshot (`Pictures\slideshow-shots` /
+`Pictures\random-shots`), `M` map tiles on/off, `T` overlay text on/off, `R`
+4 or 8 seconds per slide, `?` or `H` the help panel, `Esc` quit. Mouse:
+left/right click steps and copies the path; clicking pauses.
 
 ## Binaries
 

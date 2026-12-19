@@ -43,6 +43,13 @@ python generate_gallery.py galleries/ --force
 | `--output-root DIR`, `-o` | Where to write index.html files (default: next to each source dir) |
 | `--apply-covers FILE` | Apply folder covers from a text file |
 | `--auto-faces` | Pick folder covers by face count (needs dlib) |
+| `--maps` | Also generate OSM location snapshots for GPS photos |
+| `--maps-only` | Generate only location snapshots (skip thumbs, LRs, HTML) |
+| `--map-size N` | Snapshot edge length in pixels (default: 540) |
+| `--map-width-near/mid/far M` | Ground width of each snapshot tier in metres (defaults: 300 ft / 6 mi / 300 mi); zoom is chosen per photo from its latitude |
+| `--map-delay S` | Seconds between OSM tile fetches (default: 0.1; cache hits are free) |
+| `--tile-cache DIR` | Cached tile directory (default: `%LOCALAPPDATA%\simpleGraphy\osm-tiles` / `~/.cache/simpleGraphy/osm-tiles`) |
+| `--tile-dir DIR` | Read tiles from a local `<dir>/<z>/<x>/<y>.png` tree instead of OSM - never touches the network |
 
 ## Folder Covers
 
@@ -79,16 +86,21 @@ Apply multiple folder covers at once from a text file. Supports comments (`#`) a
 
 ## Cleanup
 
-Remove orphaned thumbnail and LR files:
+Preview which orphaned thumbnail and LR files would be removed:
 
 ```bash
-python cleanup_gallery.py galleries/
-python cleanup_gallery.py galleries/ --dry-run  # Preview only
-python cleanup_gallery.py galleries/ --all      # Remove all generated files
+python cleanup_gallery.py galleries/               # Preview (the default)
+python cleanup_gallery.py galleries/ --apply       # Delete the orphans
+python cleanup_gallery.py galleries/ --all         # Preview removing everything generated
+python cleanup_gallery.py galleries/ --all --apply # Remove all generated files
 ```
 
+Deletion always needs `--apply` - a bare run only previews.
 `.folder_cover` files are user configuration and are **never** deleted by any
 mode - a broken one is reported as a warning so it can be fixed by hand.
+Legacy `.lr/` directories and retired `.caption` sidecars are moved into
+`.thumbs/` by `migrate_layout.py` (preview by default, `--apply` to move);
+cleanup never deletes them either.
 
 ## Structure
 
@@ -112,6 +124,7 @@ Videos: `.mp4`, `.webm`, `.m4v` (a `.mov` must be H.264-converted first)
 | Tool | What it is |
 |---|---|
 | `generate_all.py` / `cleanup_all.py` | Run the generator / cleanup over every `www_*` site dir (`--dry-run`, `--only/--exclude`, generator flags pass through) |
+| `migrate_layout.py` | One-time layout sweep: moves legacy covers, `.lr/` files and retired `.caption` sidecars into each dir's `.thumbs/` (preview by default, `--apply` to move; collisions never overwrite) |
 | `heic2jpeg.py` | HEIC→JPEG converter: dry-run by default, `.part` + read-back verify, `--delete-source`/`--archive-source`, `--fix-ext` for lying extensions |
 | `photoshow/` | Linux fullscreen slideshow viewer (system libSDL2 + Pillow, no pip); `photoshow/README.md` |
 | `sendto_install/` | Windows SendTo toolbox (photo renamers + the two viewers); only ever updated by running its `install.exe` |

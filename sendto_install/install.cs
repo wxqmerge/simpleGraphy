@@ -241,9 +241,10 @@ class Installer
                     // Wrapper-folder handling (2026-12-19 audit): strip the
                     // first path segment only when the entry is not already
                     // at the expected level. The old code stripped blindly,
-                    // so a FLAT zip (entries beginning exiftool_files/ or the
-                    // exe at the root) had its prefix removed, matched
-                    // nothing, and extracted 0 files while still printing OK.
+                    // so a FLAT zip whose entries begin exiftool_files/ had
+                    // its prefix removed, matched nothing, and extracted 0
+                    // files while still printing OK. (A root-level bare exe
+                    // has no slash and was never broken by this.)
                     int marker = name.IndexOf("exiftool_files/", StringComparison.Ordinal);
                     if (marker > 0) name = name.Substring(marker);
                     else if (marker < 0)

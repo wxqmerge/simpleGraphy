@@ -55,8 +55,9 @@ _LANCZOS = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS')
 
 # Same story for the transpose constants (Image.Transpose enum landed in
 # Pillow 9.1.0; 9.0.1 only has the top-level names). Without this shim every
-# EXIF orientation 2-8 photo - i.e. every iPhone photo - fails thumbnail and
-# LR generation on the gallery box with AttributeError.
+# EXIF orientation 2-8 photo - i.e. every ROTATED or MIRRORED iPhone shot
+# (orientation 1 returns before any transpose) - fails thumbnail and LR
+# generation on the gallery box with AttributeError.
 _TRANSPOSE = getattr(Image, 'Transpose', Image)
 
 
@@ -223,8 +224,8 @@ Output Structure:
     parser.add_argument(
         '--maps',
         action='store_true',
-        help='Also generate OSM location snapshots (<key>_map_far/near.jpg in '
-             'each .thumbs/) for GPS photos'
+        help='Also generate OSM location snapshots (<key>_map_near/mid/far.jpg '
+             'in each .thumbs/) for GPS photos'
     )
 
     parser.add_argument(
@@ -319,12 +320,12 @@ _MAP_SUFFIXES = ('_map_near.jpg', '_map_mid.jpg', '_map_far.jpg')
 
 
 def _album_has_map_files(directory, recursive):
-    """True if any location-snapshot map files exist for this album (2026-12-19
-    audit: the lightbox map overlay and its 'thumb' pool keys were emitted on
-    every page, costing JSON bloat plus three guaranteed-404 requests per
-    photo on the map-less sites). recursive=True walks the subtree (what the
-    slideshow/random pools span); False checks this directory's .thumbs only
-    (what the browse grid's DOM image list spans)."""
+    """True if any location-snapshot map files exist for this album. The
+    result gates the pools' 'thumb' keys: pages for map-less albums omit
+    them, so the lightbox overlay stays quiet instead of firing three
+    guaranteed-404 requests per photo and paying the JSON bloat.
+    recursive=True walks the subtree (what the slideshow/random pools
+    span); False checks this directory's .thumbs only."""
     def _has_in(dirpath):
         # .thumbs is in EXCLUDED_DIRS, so os.walk never visits it - list it
         # explicitly at every level (the maps live there by design)
@@ -545,10 +546,10 @@ def get_slideshow_images(directory, output_dir, include_thumb=False):
     """Collect images from current directory only (non-recursive).
     Returns list of dicts with image paths and metadata.
     Paths are relative to output_dir so they resolve from any page.
-    include_thumb adds the 'thumb' key the lightbox map overlay needs -
-    pool-builder parity (2026-12-19 audit: the random pool grew the key and
-    this builder did not, so sequential mode lost its maps after a dir-nav
-    jump)."""
+    include_thumb adds the 'thumb' key the lightbox map overlay needs.
+    Parity rule: every pool builder (this one, get_random_pool,
+    build_dir_tree) must emit the key under the same gate, or the overlay
+    loses its maps after a sequential dir-nav jump."""
     images = []
     
     try:
@@ -1570,10 +1571,11 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         async function updateMapStack(imageData) {
             lastMapImage = imageData || null;
             const my = ++mapReqSeq;
-            // The lightbox only gains 'active' once the photo is on screen
-            // (img.onload for a new src), so measure nothing before then -
-            // a cache-hit tier lookup otherwise resolves before onload and
-            // would measure a hidden, zero-rect lightbox.
+            // Browse lightbox: 'active' only arrives in img.onload for a new
+            // src, so measure nothing before then - a cache-hit tier lookup
+            // otherwise resolves before onload and would measure a hidden,
+            // zero-rect lightbox. (The slideshow path adds 'active'
+            // synchronously at open; the zero-rect retry below covers it.)
             for (let i = 0; i < 60 && !lightbox.classList.contains('active'); i++) {
                 await new Promise(r => requestAnimationFrame(r));
             }
@@ -1596,8 +1598,10 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                 // Zero rect: the photo/layout has not painted yet (slow load).
                 // Retry once when the image loads instead of hiding the maps
                 // for good (2026-12-19 audit). Bounded: armed once per
-                // request seq, and a retry that measures zero again just
-                // hides - no re-arm, so no loop.
+                // request seq (mapRetrySeq). A retry that measures zero again
+                // does re-arm - but only on a FUTURE load event, and any new
+                // photo bumps mapReqSeq so the stale retry bails: no tight
+                // loop is possible.
                 hideMapStack();
                 if (my === mapReqSeq && mapRetrySeq !== my) {
                     mapRetrySeq = my;
@@ -3294,9 +3298,12 @@ def print_metrics(metrics):
 
 # ---------------------------------------------------------------------------
 # Location snapshots (--maps): OSM tile maps for GPS photos. Owner ruling
-# 2026-12-17: every photo with a GPS fix gets two square snapshots -
-# <key>_map_far.jpg and <key>_map_near.jpg - written into the directory's
-# .thumbs/, shown side by side by the fullscreen viewers.
+# 2026-12-17 (3-box spec, superseding the original two-snapshot design):
+# every photo with a GPS fix gets three square snapshots -
+# <key>_map_near.jpg / _map_mid.jpg / _map_far.jpg - written into the
+# directory's .thumbs/, drawn by the fullscreen viewers as a lower-left
+# stack (near over mid over far) or, for width-limited photos, as a
+# bottom band beside the text.
 # ---------------------------------------------------------------------------
 
 OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
@@ -3504,10 +3511,10 @@ def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, widt
     made / uptodate / no_gps / failed.
 
     thumbs_dir overrides where the maps land: photos are always read from
-    dir_path, but with --output-root the derived assets belong to the OUTPUT
-    tree (2026-12-19 audit: maps used to land in the source tree's .thumbs
-    while the pages referenced the output tree's, so every map request 404'd
-    silently). Default: in place, beside the photos."""
+    dir_path, but with --output-root the derived assets belong to the
+    OUTPUT tree (in place they would sit beside the source photos while
+    every page resolves its assets relative to the output directory).
+    Default: in place, beside the photos."""
     counts = {'made': 0, 'uptodate': 0, 'no_gps': 0, 'failed': 0}
     thumbs_dir = Path(thumbs_dir) if thumbs_dir else Path(dir_path) / '.thumbs'
     for img_path in get_image_files(dir_path):

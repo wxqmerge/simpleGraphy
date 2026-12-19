@@ -1648,10 +1648,13 @@ def main(argv=None):
             maps = (None, None, None)
 
     def current_frame():
-        """The ONE render_frame call site: the P screenshot must reproduce
-        what is on screen, so screen and shot go through here (2026-12-19
-        audit: the 12-argument call was duplicated, and a new kwarg added to
-        one site and forgotten in the other drifts silently)."""
+        """The single render_frame call site for the LIVE show: the P
+        screenshot must reproduce what is on screen, so draw and
+        take_screenshot both go through here (2026-12-19 audit: the
+        12-argument call was duplicated between them, and a new kwarg
+        added to one site and forgotten in the other drifts silently).
+        The headless --shot mode calls render_frame directly with its own
+        fixed arguments - it is not part of the live loop."""
         return render_frame(photo, images[pos], pos, len(images), info,
                             not is_playing, font, (sw, sh), fill_mode, root,
                             help_on, None if hide_maps else maps,
