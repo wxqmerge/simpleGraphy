@@ -1837,9 +1837,10 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             }
 
             const landscape = lightbox.classList.contains('landscape');
-            const exifR = lightboxExif.getBoundingClientRect();
-            const textBottom = landscape && exifR.height > 0
-                ? exifR.bottom - wr.top : 0;
+            // The legacy EXIF top band was retired (owner 2026-12-19: the
+            // corner info text supersedes it), so nothing reserves space
+            // above the photo in landscape any more.
+            const textBottom = 0;
             const pad = Math.max(8, Math.round(ch * 0.015));
             const gap = pad;
             const floor = Math.floor(ch / 16);
@@ -2225,20 +2226,9 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             justify-content: center;
         }}
         
-        /* Landscape layout (EXIF on top) */
+        /* Landscape layout */
         .lightbox.landscape .lightbox-content-wrapper {{
             flex-direction: column;
-        }}
-        
-        .lightbox.landscape .lightbox-exif {{
-            width: 100%;
-            padding: 15px 40px;
-            display: flex;
-            justify-content: center;
-            gap: 30px;
-            flex-wrap: wrap;
-            min-height: 60px;
-            background: rgba(0, 0, 0, 0.7);
         }}
         
         .lightbox.landscape .lightbox-image-container {{
@@ -2259,28 +2249,12 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             display: block !important;
         }}
         
-        /* Portrait layout (EXIF on left) */
+        /* Portrait layout */
         .lightbox.portrait .lightbox-content-wrapper {{
             flex-direction: row;
             align-items: flex-start;
         }}
-        
-        .lightbox.portrait .lightbox-exif {{
-            width: 280px;
-            padding: 20px;
-            background: rgba(0, 0, 0, 0.7);
-            flex-shrink: 0;
-            display: flex;
-            flex-direction: column;
-        }}
 
-        /* Portrait puts the EXIF panel in-flow as a left column, exactly
-           where the absolutely-positioned corner text lives - clear it
-           (owner's eyes-on 2026-12-19: text-on-text overlap). */
-        .lightbox.portrait .lightbox-infotext {{
-            left: 308px;
-        }}
-        
         .lightbox.portrait .lightbox-image-container {{
             display: flex;
             flex-direction: column;
@@ -2288,11 +2262,11 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             align-items: center;
             flex: 1;
             min-width: 0;
-            padding-left: 20px;
         }}
         
         .lightbox.portrait .lightbox-image-container img {{
-            max-width: calc(70vw - 300px) !important;
+            /* the -300px used to reserve the retired EXIF left column */
+            max-width: 90vw !important;
             max-height: 85vh !important;
             width: auto !important;
             height: auto !important;
@@ -2351,47 +2325,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         
         .lightbox-nav.next {{
             right: 20px;
-        }}
-        
-        /* EXIF display */
-        .lightbox-exif {{
-            display: block;
-            color: #fff;
-            font-size: 0.9em;
-            min-height: 60px;
-            padding: 15px;
-            background: rgba(0, 0, 0, 0.7);
-        }}
-        
-        .exif-header {{
-            font-weight: bold;
-            font-size: 1.1em;
-            margin-bottom: 15px;
-            color: #4fc3f7;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.2);
-            padding-bottom: 8px;
-        }}
-        
-        .exif-item {{
-            margin-bottom: 12px;
-            padding: 4px 0;
-            border-radius: 4px;
-            transition: background 0.2s;
-        }}
-        
-        .exif-item:hover {{
-            background: rgba(255, 255, 255, 0.1);
-        }}
-        
-        .exif-item .label {{
-            color: #888;
-            font-weight: 500;
-            display: inline-block;
-            min-width: 80px;
-        }}
-        
-        .exif-item .value {{
-            color: #eee;
         }}
         
         /* Filename display below image */
@@ -2562,15 +2495,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
              }}
              
              .lightbox.portrait .lightbox-image-container img {{
-                 max-width: calc(55vw - 180px);
-             }}
-             
-             .lightbox.portrait .lightbox-exif {{
-                 width: 180px;
-             }}
-
-             .lightbox.portrait .lightbox-infotext {{
-                 left: 208px;
+                 max-width: 85vw;
              }}
           }}
         
@@ -2641,7 +2566,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         <div class="slideshow-timer-bar" id="slideshow-timer-bar"></div>
         
         <div class="lightbox-content-wrapper">
-            <div class="lightbox-exif" id="lightbox-exif"></div>
             <div class="lightbox-image-container">
                 <img id="lightbox-img" src="" alt="">
             </div>
@@ -2670,7 +2594,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         
         const lightbox = document.getElementById('lightbox');
         const lightboxImg = document.getElementById('lightbox-img');
-        const lightboxExif = document.getElementById('lightbox-exif');
         const lightboxFilename = document.getElementById('lightbox-filename');
         const closeBtn = document.querySelector('.lightbox-close');
         const prevBtn = document.getElementById('prev-btn');
@@ -2792,52 +2715,10 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                  lightboxImg.src = newSrc;
              }}
             
-               // Parse and display EXIF data
-            if (imageData.exif) {{
-                try {{
-                    const exif = JSON.parse(imageData.exif);
-                    
-                    // Build EXIF HTML
-                    let exifHtml = '<div class="exif-header">EXIF Info</div>';
-                    
-                    // Size (dimensions)
-                    if (exif.width && exif.height) {{
-                        exifHtml += `<div class="exif-item"><span class="label">Size:</span> <span class="value">${{exif.width}}×${{exif.height}}</span></div>`;
-                    }}
-                    
-                    // File size
-                    if (exif.filesize) {{
-                        exifHtml += `<div class="exif-item"><span class="label">File:</span> <span class="value">${{exif.filesize}}</span></div>`;
-                    }}
-                    
-                    // Camera
-                    if (exif.camera) {{
-                        exifHtml += `<div class="exif-item"><span class="label">Camera:</span> <span class="value">${{escapeHtml(exif.camera)}}</span></div>`;
-                    }}
-                    
-                    // Focal length
-                    if (exif.focal_length) {{
-                        exifHtml += `<div class="exif-item"><span class="label">Lens:</span> <span class="value">${{escapeHtml(exif.focal_length)}}</span></div>`;
-                    }}
-                    
-                    // Copyright
-                    if (exif.copyright) {{
-                        exifHtml += `<div class="exif-item"><span class="label">Copyright:</span> <span class="value">${{escapeHtml(exif.copyright)}}</span></div>`;
-                    }}
-                    
-                    lightboxExif.innerHTML = exifHtml;
-                    // No manual orientation transform: browsers apply EXIF orientation
-                    // automatically, and LR images have orientation baked in at generation.
-                }} catch (err) {{
-                    console.error('Error parsing EXIF:', err);
-                    lightboxExif.innerHTML = '<div class="exif-header">EXIF Info</div><div class="exif-item">No EXIF data available</div>';
-                    lightboxImg.removeAttribute('data-orientation');
-                }}
-            }} else {{
-                lightboxExif.innerHTML = '<div class="exif-header">EXIF Info</div><div class="exif-item">No EXIF data available</div>';
-                lightboxImg.removeAttribute('data-orientation');
-            }}
-            
+            // The legacy EXIF panel is retired (owner 2026-12-19): the
+            // corner info text (updateInfoText below) is the only EXIF
+            // display now; the data-exif attribute still feeds it.
+
             // Display filename at bottom
             lightboxFilename.textContent = imageData.filename || '';
             updateInfoText(imageData, (index + 1) + ' / ' + imageList.length);
@@ -3128,7 +3009,6 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             updateMapStack(imageData);
             updateInfoText(imageData, (slideshowIndex + 1) + ' / ' +
                 (currentMode === 'sequential' ? sequentialImageList.length : randomPool.length));
-            lightboxExif.innerHTML = '';
             lightboxImg.removeAttribute('data-orientation');
             const hasFullRes = imageData.fullRes && imageData.fullRes !== imageData.full;
             if (hasFullRes) {{
