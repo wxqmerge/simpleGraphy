@@ -3113,7 +3113,11 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                     }}
                 }}
             }} else {{
-                slideshowIndex = Math.floor(Math.random() * randomPool.length);
+                // Parity with photoshow --random: play walks the shuffled
+                // chain in order, so LEFT is always the previously viewed
+                // slide (owner report 2026-12-19). The redraw here made the
+                // play order diverge from chain order and broke backup.
+                slideshowIndex = (slideshowIndex + 1) % randomPool.length;
                 openSlideshowImage(slideshowIndex);
             }}
             resetSlideshowTimer();
