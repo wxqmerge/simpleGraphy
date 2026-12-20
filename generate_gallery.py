@@ -2767,6 +2767,9 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                 lightboxImg.style.cursor = 'pointer';
                 lightboxImg.onclick = function(e) {{
                     e.stopPropagation();
+                    // opening the original is a manual act: pause the show
+                    // first (owner 2026-12-19), same ruling as arrows
+                    pauseForManualNav();
                     openFullRes(imageData.fullRes);
                 }};
                 
@@ -3064,6 +3067,9 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                 lightboxFilename.innerHTML = `${{escapeHtml(imageData.filename || '')}} <span style="color:#4fc3f7;font-size:0.85em;margin-left:8px">(click image for original)</span>`;
                 lightboxImg.onclick = function(e) {{
                     e.stopPropagation();
+                    // opening the original is a manual act: pause the show
+                    // first (owner 2026-12-19), same ruling as arrows
+                    pauseForManualNav();
                     openFullRes(imageData.fullRes);
                 }};
             }} else {{
