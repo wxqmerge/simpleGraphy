@@ -3858,11 +3858,14 @@ def walk_and_generate(root_path, output_root, thumb_size, force, random_depth=No
 
 
 def fix_permissions(*paths):
-    """Set web-safe permissions on the gallery tree (dirs 755, files 644).
+    """Set shared-deploy permissions on the gallery tree (dirs 2775, files 664).
 
-    Mirrors a standard nginx shared deploy: nginx (www-data) needs read access to serve
-    files and traverse directories. World-read is sufficient, so no chown is
-    required. Only applies on POSIX; a no-op on Windows.
+    Owner 2026-12-19: the box is worked by two users (matt and opi-adm, same
+    group) - every regen must LEAVE the tree workable by both, not strip group
+    write back off. Dirs get setgid so files either user creates inherit the
+    directory's group; group-write on files keeps both able to edit/replace.
+    nginx (www-data) still gets read access via the other/world bits. Only
+    applies on POSIX; a no-op on Windows.
     """
     if os.name != 'posix':
         return
@@ -3875,24 +3878,24 @@ def fix_permissions(*paths):
             continue
         seen.add(root)
         try:
-            os.chmod(root, 0o755)
+            os.chmod(root, 0o2775)
             dirs += 1
         except OSError:
             pass
         for dirpath, dirnames, filenames in os.walk(root):
             for d in dirnames:
                 try:
-                    os.chmod(os.path.join(dirpath, d), 0o755)
+                    os.chmod(os.path.join(dirpath, d), 0o2775)
                     dirs += 1
                 except OSError:
                     pass
             for f in filenames:
                 try:
-                    os.chmod(os.path.join(dirpath, f), 0o644)
+                    os.chmod(os.path.join(dirpath, f), 0o664)
                     files += 1
                 except OSError:
                     pass
-    print(f"\nPermissions: {dirs} dir(s) -> 755, {files} file(s) -> 644")
+    print(f"\nPermissions: {dirs} dir(s) -> 2775, {files} file(s) -> 664")
 
 
 def apply_covers(root_path, covers_file):
