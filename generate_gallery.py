@@ -571,7 +571,13 @@ def get_slideshow_images(directory, output_dir, include_thumb=False):
                     item = {
                         'full': lightbox_src,
                         'fullRes': rel_full,
-                        'filename': entry.name
+                        'filename': entry.name,
+                        # exif rides in every pool builder, not just the DOM
+                        # attributes: slideshow paths (sequential and random)
+                        # read pool entries, and without this the corner info
+                        # text is filename+counter only in those modes
+                        # (owner report 2026-12-19, random mode).
+                        'exif': exif_json_for(entry.path)
                     }
                     if include_thumb:
                         item['thumb'] = rel_url('.thumbs/'
@@ -665,6 +671,25 @@ def get_sibling_nav(current_dir, all_dirs_with_images, root_path):
     return prev_path, next_path
 
 
+_EXIF_CACHE = {}
+
+
+def exif_json_for(image_path):
+    """EXIF JSON string for one file, cached per process.
+
+    The pool builders revisit the same photo from many pages' pools; without
+    the cache every page re-read EXIF for the whole tree and generate time
+    balloons. Same string the data-exif attribute carries (raw JSON, before
+    HTML-attribute escaping), so updateInfoText parses it identically.
+    """
+    key = os.path.abspath(str(image_path))
+    hit = _EXIF_CACHE.get(key)
+    if hit is None:
+        hit = json.dumps(get_exif_data(image_path))
+        _EXIF_CACHE[key] = hit
+    return hit
+
+
 def get_random_pool(root_dir, page_dir, max_depth=None, include_thumb=False):
     """Collect all images recursively for random slideshow.
     
@@ -675,8 +700,8 @@ def get_random_pool(root_dir, page_dir, max_depth=None, include_thumb=False):
         include_thumb: add the 'thumb' key (lightbox map overlay input)
     
     Returns:
-        List of dicts with 'full', 'fullRes', 'filename' (+ 'thumb' when
-        include_thumb)
+        List of dicts with 'full', 'fullRes', 'filename', 'exif' (+ 'thumb'/
+        'maps' when include_thumb)
     """
     pool = []
     
@@ -707,7 +732,13 @@ def get_random_pool(root_dir, page_dir, max_depth=None, include_thumb=False):
                     item = {
                         'full': lightbox_src,
                         'fullRes': rel_full,
-                        'filename': entry.name
+                        'filename': entry.name,
+                        # exif rides in every pool builder, not just the DOM
+                        # attributes: slideshow paths (sequential and random)
+                        # read pool entries, and without this the corner info
+                        # text is filename+counter only in those modes
+                        # (owner report 2026-12-19, random mode).
+                        'exif': exif_json_for(entry.path)
                     }
                     if include_thumb:
                         item['thumb'] = rel_url(rel_prefix + '.thumbs/'
@@ -777,7 +808,13 @@ def build_dir_tree(root_dir, page_dir, max_depth=None, include_thumb=False):
                     item = {
                         'full': lightbox_src,
                         'fullRes': rel_full,
-                        'filename': entry.name
+                        'filename': entry.name,
+                        # exif rides in every pool builder, not just the DOM
+                        # attributes: slideshow paths (sequential and random)
+                        # read pool entries, and without this the corner info
+                        # text is filename+counter only in those modes
+                        # (owner report 2026-12-19, random mode).
+                        'exif': exif_json_for(entry.path)
                     }
                     if include_thumb:
                         item['thumb'] = rel_url(rel_prefix + '.thumbs/'
