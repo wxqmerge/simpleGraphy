@@ -2660,6 +2660,8 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         
        // Sequential traversal state (depth-first)
          let currentDirPath = '';
+         let lastSlideshowData = null;  // current slideshow entry, for the
+                                        // random-mode dir readout
          let subdirQueue = [];
          let currentSubdirs = [];
          let subdirIndex = 0;
@@ -2944,7 +2946,16 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         
         function updateDirNavDisplay() {{
             if (currentMode !== 'sequential') {{
-                slideshowDirName.textContent = '';
+                // random spans the whole tree, so sequential's dir nav does
+                // not apply - but the control bar still showed nothing at
+                // all. Owner 2026-12-19: show where the current photo lives.
+                // Dir = dirname of the photo path; fullRes is the photo
+                // itself, while full may point at a .thumbs LR.
+                const parts = ((lastSlideshowData &&
+                    (lastSlideshowData.fullRes || lastSlideshowData.full))
+                    || '').split('/');
+                parts.pop();
+                slideshowDirName.textContent = parts.join('/') || '.';
                 dirPrevBtn.style.display = 'none';
                 dirNextBtn.style.display = 'none';
                 return;
@@ -3067,6 +3078,11 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
 
             slideshowIndex = index;
             const imageData = currentMode === 'sequential' ? sequentialImageList[index] : randomPool[index];
+            lastSlideshowData = imageData;
+            // every step re-runs the control-bar readout: in random mode the
+            // dir name follows the photo on screen (sequential recomputes
+            // the same values, so this is inert there)
+            updateDirNavDisplay();
 
             lightbox.classList.add('active', 'slideshow-active');
             lightbox.classList.remove('portrait');
