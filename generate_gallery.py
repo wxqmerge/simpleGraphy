@@ -838,6 +838,60 @@ def build_dir_tree(root_dir, page_dir, max_depth=None, include_thumb=False):
         return {'images': [], 'subdirs': []}
 
 
+# Camera-name simplification, owner's decision 2026-12-15, mirrored verbatim
+# from photoshow.py (the parity source the C# viewers follow too): print the
+# brand once, and never print a brand the model name already repeats.
+# 'Apple' + 'iPhone 14 Pro' prints 'iPhone 14 Pro'; 'NIKON CORPORATION' +
+# 'NIKON D850' prints 'NIKON D850'; 'SONY' + 'ILCE-7RM4' keeps both.
+MAKE_NOISE = {'corporation', 'corp', 'company', 'co', 'inc', 'limited', 'ltd',
+              'ag', 'gmbh', 'kg', 'kabushiki', 'gaisha', 'kisha', 'group',
+              'kk', 'sa', 'srl', 'spa', 'pty', 'ab', 'as', 'oy', 'nv', 'bv',
+              'technologies', 'technology', 'optical', 'imaging', 'systems',
+              'electronics', 'industries', 'camera'}
+
+REDUNDANT_BRANDS = {'apple'}
+
+
+def _words(s):
+    """Lower-case alphanumeric words of a string, punctuation as separators."""
+    out, cur = [], ''
+    for ch in s.lower():
+        if ch.isalnum():
+            cur += ch
+        elif cur:
+            out.append(cur)
+            cur = ''
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _clean_make(make):
+    """The maker string without its legal tail: 'OLYMPUS CORPORATION' becomes
+    'OLYMPUS', 'Leica Camera AG' becomes 'Leica'."""
+    keep = [tok for tok in make.split()
+            if tok.strip('.,;()').lower() not in MAKE_NOISE]
+    return ' '.join(keep).strip() or make.strip()
+
+
+def camera_name(make, model):
+    """Say the brand once, without its legal tail. Print the model alone when
+    every real word of the maker is either already in the model ('NIKON
+    CORPORATION' + 'NIKON D850' -> 'NIKON D850') or a brand that never needs
+    printing ('Apple' + 'iPhone 14 Pro' -> 'iPhone 14 Pro'). Otherwise both
+    stay, because 'SONY' + 'ILCE-7RM4' is not a repeat."""
+    make, model = (make or '').strip(), (model or '').strip()
+    if not make:
+        return model or None
+    if not model:
+        return _clean_make(make)
+    real = [w for w in _words(make) if w not in MAKE_NOISE]
+    model_words = set(_words(model))
+    if real and all(w in REDUNDANT_BRANDS or w in model_words for w in real):
+        return model
+    return f'{_clean_make(make)} {model}'
+
+
 def get_exif_data(image_path):
     """Extract EXIF data from image file."""
     exif_data = {
@@ -914,15 +968,11 @@ def get_exif_data(image_path):
                 if copyright_tag:
                     exif_data['copyright'] = str(copyright_tag)
                 
-                # Camera info (Make = tag 271, Model = tag 272)
+                # Camera info (Make = tag 271, Model = tag 272), simplified
+                # by owner's 2026-12-15 ruling (same rule as the viewers).
                 make = exif_dict.get(271)
                 model = exif_dict.get(272)
-                if make and model:
-                    exif_data['camera'] = f'{make} {model}'
-                elif model:
-                    exif_data['camera'] = str(model)
-                elif make:
-                    exif_data['camera'] = str(make)
+                exif_data['camera'] = camera_name(make, model) or ''
                 
                 # Focal length (tag 37386) and 35mm equiv (tag 42035)
                 focal_35 = tag(42035)
