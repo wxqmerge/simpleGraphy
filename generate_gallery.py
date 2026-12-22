@@ -2942,7 +2942,17 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                     return;
                 }}
                 currentMode = 'random';
-                slideshowIndex = Math.floor(Math.random() * randomPool.length);
+                // Shuffle a copy into a chain, then walk it in order
+                // (slideshowNext / prev / next all step +-1). Picking a
+                // random start index into the unshuffled pool walked
+                // album-by-album in collection order instead - every
+                // album's photos in a row (owner report 2026-12-22).
+                randomPool = randomPool.slice();
+                for (let i = randomPool.length - 1; i > 0; i--) {{
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [randomPool[i], randomPool[j]] = [randomPool[j], randomPool[i]];
+                }}
+                slideshowIndex = 0;
             }} else {{
                 alert('Invalid slideshow mode.');
                 return;
@@ -3816,6 +3826,13 @@ def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, widt
     Default: in place, beside the photos."""
     counts = {'made': 0, 'uptodate': 0, 'no_gps': 0, 'failed': 0}
     thumbs_dir = Path(thumbs_dir) if thumbs_dir else Path(dir_path) / '.thumbs'
+    # Process-local cache of composed maps by (lat, lon, zoom, size):
+    # burst photos at one location would otherwise re-paste the same
+    # tiles and re-encode the same JPEG per photo. Only successful
+    # renders are cached (missing/flat tiers must retry next run); the
+    # tile set cannot change mid-process, so no invalidation is needed.
+    # Bounded: a big album must not hold hundreds of 540px images.
+    map_cache = {}
     for img_path in get_image_files(dir_path):
         coords = gps_coords(img_path)
         if coords is None:
@@ -3847,7 +3864,16 @@ def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, widt
         had_error = False
         for zoom, suffix in pending:
             map_path = thumbs_dir / f'{key}_map_{suffix}.jpg'
-            img, missing = render_map(lat, lon, zoom, map_size, cache_dir, delay, tile_dir)
+            cache_key = (lat, lon, zoom, map_size)
+            img = map_cache.get(cache_key)
+            if img is None:
+                img, missing = render_map(lat, lon, zoom, map_size, cache_dir, delay, tile_dir)
+                if img is not None:
+                    map_cache[cache_key] = img
+                    if len(map_cache) > 64:
+                        map_cache.pop(next(iter(map_cache)))
+            else:
+                missing = 0
             if img is None:
                 if missing:
                     print(f"  [WARN] {os.path.basename(img_path)} {suffix} map: "
