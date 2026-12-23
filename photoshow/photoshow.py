@@ -915,6 +915,7 @@ HELP_LINES = (
     'M                hide / show the map tiles',
     'T                hide / show the overlay text',
     'X                hide / show the EXIF info',
+    'C                set this photo as the folder cover (.folder_cover)',
     'R                4 or 8 seconds per slide',
     'mouse            left next, right previous; clicking pauses and copies',
     '? or H           this panel',
@@ -1855,6 +1856,20 @@ def main(argv=None):
                     hide_exif = not hide_exif
                     print('  EXIF info %s' % ('hidden' if hide_exif else 'shown'),
                           flush=True)
+                    draw()
+                elif key in (99,):                      # 'c' - set folder cover
+                    try:
+                        d = os.path.dirname(images[pos])
+                        rel = os.path.relpath(images[pos], d).replace(os.sep, '/')
+                        th = os.path.join(d, '.thumbs')
+                        os.makedirs(th, exist_ok=True)
+                        with open(os.path.join(th, '.folder_cover'),
+                                  'w', encoding='utf-8') as fh:
+                            fh.write(rel)
+                        print('  cover set: %s' % os.path.basename(images[pos]),
+                              flush=True)
+                    except OSError as exc:
+                        print('  cover set failed: %s' % exc, flush=True)
                     draw()
                 elif key in (114,):                     # 'r' - 4 s or 8 s per slide
                     interval = 8.0 if interval == 4 else 4.0
