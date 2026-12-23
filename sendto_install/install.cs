@@ -50,7 +50,7 @@ class Installer
             "move_jpg.bat",
             "make_pan.bat",
             "name_albums.bat",
-            "slideshow.bat",
+            "browser.bat",
             "random.bat"
         };
         string[] helpers =
@@ -63,12 +63,14 @@ class Installer
         string[] stale =
         {
             "organize_photos.bat",
-            "organize_photos.ps1"
+            "organize_photos.ps1",
+            "slideshow.bat"
         };
         string[] dists =
         {
             "slideshow",
-            "random"
+            "random",
+            "browser"
         };
 
         Console.WriteLine("Installing simpleGraphy apps");
@@ -215,7 +217,7 @@ class Installer
 
         Console.WriteLine();
         Console.WriteLine("Done. Copied: " + ok + "   Failed: " + fail);
-        Console.WriteLine("Right-click files/folders > Send to > make_pan.bat / slideshow.bat / random.bat ...");
+        Console.WriteLine("Right-click files/folders > Send to > make_pan.bat / random.bat (browser) ...");
         if (!quiet)
         {
             if (Console.IsInputRedirected) Console.ReadLine();

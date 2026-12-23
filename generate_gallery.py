@@ -1648,6 +1648,67 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         slideshow_header_block = '''        <div class="slideshow-header">
                 ''' + slideshow_header_html + '''
             </div>'''
+    # Directory overview map (.thumbs/_dir_map.jpg, written by the maps
+    # pass from the immediate subdirs' GPS fixes). Probed at page-build
+    # time, so run the maps pass before the HTML pass to surface it.
+    dir_map_path = os.path.join(thumbs_dir, '_dir_map.jpg')
+    dir_map_block = ''
+    if os.path.isfile(dir_map_path) and len(subdirs) >= 2:
+        # Legend from the maps pass's sidecar (dotted subdirs only, dot
+        # order); without it, fall back to every subdir in card order.
+        try:
+            dotted = json.loads(Path(thumbs_dir, '_dir_map.json').read_text(encoding='utf-8'))
+            names = [n for n in dotted if any(
+                os.path.basename(s.rstrip(os.sep)) == n for s in subdirs)]
+        except Exception:
+            names = [os.path.basename(s.rstrip(os.sep)) for s in subdirs
+                     if has_gallery_content(s)]
+        legend = ''.join(
+            f'<li><a href="{html.escape(sub_name + "/index.html")}">{i}. {html.escape(sub_name)}</a></li>'
+            for i, sub_name in enumerate(names, 1))
+        dir_map_block = ('        <div class="slideshow-header">'
+                         '<button class="slideshow-btn" onclick="togglePanel(\'dir-map-panel\')">Subdir map</button></div>'
+                         '        <div id="dir-map-panel" style="display:none;max-width:720px;margin:0 auto 1em">'
+                         f'<img src=".thumbs/_dir_map.jpg" alt="Map of subdirectories" style="width:100%">'
+                         f'<ol style="text-align:left">{legend}</ol></div>'
+                         '        <script>function togglePanel(id){'
+                         "var p=document.getElementById(id);"
+                         "p.style.display = p.style.display === 'block' ? 'none' : 'block';"
+                         '}</script>')
+    # Photo overview map (.thumbs/_photo_map.jpg + _photo_map.json, maps
+    # pass). Dots are clickable markers over the image; the JSON is
+    # embedded inline (fetch() of a sidecar is blocked on file:// pages).
+    photo_map_block = ''
+    photo_map_path = os.path.join(thumbs_dir, '_photo_map.jpg')
+    if os.path.isfile(photo_map_path):
+        try:
+            photo_markers = json.loads(Path(thumbs_dir, '_photo_map.json').read_text(encoding='utf-8'))
+        except Exception:
+            photo_markers = []
+        marker_js = 'const photoMarkers = ' + json.dumps(photo_markers) + ';'
+        photo_map_block = ('        <div class="slideshow-header">'
+                           '<button class="slideshow-btn" onclick="togglePhotoMap()">Photo map</button></div>'
+                           '        <div id="photo-map-panel" style="display:none;max-width:720px;margin:0 auto 1em">'
+                           '<div style="position:relative">'
+                           '<img src=".thumbs/_photo_map.jpg" alt="Map of photos in this folder" style="width:100%;display:block">'
+                           '<div id="photo-map-markers"></div></div></div>'
+                           '        <script>' + marker_js +
+                           'function togglePhotoMap(){'
+                           "var p=document.getElementById('photo-map-panel');"
+                           "if(p.style.display!=='block'){p.style.display='block';"
+                           "var layer=document.getElementById('photo-map-markers');"
+                           "if(!layer.dataset.built){layer.dataset.built='1';"
+                           "photoMarkers.forEach(function(m){"
+                           "var b=document.createElement('button');"
+                           "b.textContent='.';b.title=m.file;"
+                           "b.style.cssText='position:absolute;left:'+(m.x*100)+'%;top:'+(m.y*100)+'%;"
+                           "transform:translate(-50%,-50%);width:14px;height:14px;padding:0;"
+                           "border-radius:50%;border:2px solid #fff;background:#dc1414;color:#fff;cursor:pointer';"
+                           "b.onclick=function(){var i=imageList.findIndex(function(im){return im.filename===m.file});"
+                           "if(i>=0)openLightbox(i);};"
+                           "layer.appendChild(b);});}}"
+                           "else p.style.display='none';"
+                           '}</script>')
     
     # Pre-compute JS blocks to avoid nested f-string issues (Python 3.10)
     sequential_js_block = ''
@@ -1792,6 +1853,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
         const statusEl = document.getElementById('lightbox-status');
         const helpEl = document.getElementById('lightbox-help');
         let hideInfoText = false;
+        let hideExif = false;
         let hideMapTiles = false;
         let helpOpen = false;
         let lastInfoData = null;
@@ -1812,7 +1874,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             const lines = [];
             if (imageData.filename) lines.push(imageData.filename);
             if (lastInfoCounter) lines.push(lastInfoCounter);
-            if (imageData.exif) {
+            if (imageData.exif && !hideExif) {
                 try {
                     const ex = JSON.parse(imageData.exif);
                     if (ex.width && ex.height) lines.push(ex.width + '×' + ex.height);
@@ -1833,6 +1895,7 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             'SPACE  play / pause (slideshow)',
             '← →   previous / next',
             'T      overlay text on / off',
+            'X      EXIF info on / off',
             'M      map tiles on / off',
             'R      pace: 4 or 8 seconds',
             "G      the photo's GPS fix, on the map",
@@ -1848,6 +1911,12 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             hideInfoText = !hideInfoText;
             updateInfoText(lastInfoData, lastInfoCounter);
             showStatus(hideInfoText ? 'overlay text hidden' : 'overlay text shown');
+        }
+
+        function toggleExif() {
+            hideExif = !hideExif;
+            updateInfoText(lastInfoData, lastInfoCounter);
+            showStatus(hideExif ? 'EXIF info hidden' : 'EXIF info shown');
         }
 
         function toggleMapTiles() {
@@ -2626,6 +2695,8 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
             </div>
             {slideshow_header_block}
         </header>
+        {dir_map_block}
+        {photo_map_block}
         
         <div class="gallery-grid">
 {grid_html if grid_html.strip() else '            <p style="color: #666; grid-column: 1/-1; text-align: center;">No images or folders found.</p>'}
@@ -3432,6 +3503,9 @@ def generate_html(directory, output_dir, root_path, thumb_size, force=False, ran
                 case 't': case 'T':
                     toggleInfoText();
                     break;
+                case 'x': case 'X':
+                    toggleExif();
+                    break;
                 case 'm': case 'M':
                     toggleMapTiles();
                     break;
@@ -3815,6 +3889,88 @@ def render_map(lat, lon, zoom, size, cache_dir, delay, tile_dir=None):
     return img, 0
 
 
+def render_dir_map(points, size, cache_dir, delay, tile_dir=None, numbered=True):
+    """Overview map for one directory level: one dot per point (points =
+    [(name, lat, lon), ...] in display order), framed to the points'
+    bounding box. Returns (image, missing_tiles, positions); image is
+    None when any tile was unavailable or the bbox is degenerate - same
+    no-holey-map rule as render_map. positions = [(fx, fy), ...] in the
+    same order (fractions of the image, for clickable overlay markers);
+    with numbered=True each dot also gets its 1-based index drawn on it
+    (subdir maps, few dots) - photo maps leave numbers off (many dots).
+    """
+    if len(points) < 2:
+        return None, 0, []
+    lats = [p[1] for p in points]
+    lons = [p[2] for p in points]
+    if min(lats) == max(lats) and min(lons) == max(lons):
+        return None, 0, []
+    mid_lat = (min(lats) + max(lats)) / 2.0
+    # Zoom so the bbox fits the box in Mercator pixel terms (ground-width
+    # alone underestimates height at high latitudes, where Mercator
+    # stretches). Start high and drop until both spans fit with margin.
+    zoom = OSM_MAX_ZOOM
+    while zoom > 0:
+        x0p, y0p = lonlat_to_tile_pixel(min(lons), max(lats), zoom)
+        x1p, y1p = lonlat_to_tile_pixel(max(lons), min(lats), zoom)
+        if x1p - x0p <= size * 0.85 and y1p - y0p <= size * 0.85:
+            break
+        zoom -= 1
+    centre_lat = mid_lat
+    centre_lon = (min(lons) + max(lons)) / 2.0
+    px, py = lonlat_to_tile_pixel(centre_lon, centre_lat, zoom)
+    cx, cy = px / 256.0, py / 256.0
+    half = size / 2.0 / 256.0
+    x0, y0 = cx - half, cy - half
+    tx0, ty0 = int(math.floor(x0)), int(math.floor(y0))
+    span = int(math.ceil(size / 256.0)) + 1
+    img = Image.new('RGB', (size, size), (180, 180, 180))
+    missing = 0
+    n = 2 ** zoom
+    for i in range(span):
+        for j in range(span):
+            tx, ty = tx0 + i, ty0 + j
+            tile = fetch_tile(zoom, tx % n, max(0, min(n - 1, ty)), cache_dir, delay, tile_dir)
+            if tile is None:
+                missing += 1
+                continue
+            img.paste(tile, (int(round((tx - x0) * 256)), int(round((ty - y0) * 256))))
+    if missing:
+        return None, missing, []
+    if max(ImageStat.Stat(img).stddev) < 3.0:
+        return None, 0, []
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.load_default()
+    except Exception:
+        font = None
+    positions = []
+    for idx, (_name, lat, lon) in enumerate(points, 1):
+        px, py = lonlat_to_tile_pixel(lon, lat, zoom)
+        dx = int(round((px / 256.0 - x0) * 256))
+        dy = int(round((py / 256.0 - y0) * 256))
+        positions.append((dx / size, dy / size))
+        r_out = max(10, size // 36)
+        r_in = max(6, size // 54)
+        draw.ellipse((dx - r_out, dy - r_out, dx + r_out, dy + r_out), fill=(255, 255, 255))
+        draw.ellipse((dx - r_in, dy - r_in, dx + r_in, dy + r_in), fill=(220, 20, 20))
+        if numbered and font is not None:
+            label = str(idx)
+            try:
+                tw = draw.textlength(label, font=font)
+            except Exception:
+                tw = 8
+            draw.text((dx - tw / 2, dy - r_out - 12), label, fill=(0, 0, 0), font=font)
+    band_h = max(14, size // 38)
+    band = Image.new('RGBA', (size, band_h), (0, 0, 0, 150))
+    img.paste(band, (0, size - band_h), band)
+    try:
+        draw.text((5, size - band_h + 2), OSM_ATTRIBUTION, fill=(255, 255, 255), font=font)
+    except Exception:
+        pass
+    return img, 0, positions
+
+
 def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir, tile_dir=None, thumbs_dir=None):
     """Snapshot every GPS photo directly in dir_path. Returns counts:
     made / uptodate / no_gps / failed.
@@ -3910,7 +4066,97 @@ def generate_maps_for_dir(dir_path, force, map_size, width_near, width_mid, widt
             counts['made'] += 1
         else:
             counts['uptodate'] += 1
+    _generate_dir_map(dir_path, force, map_size, cache_dir, delay, tile_dir, thumbs_dir)
+    _generate_photo_map(dir_path, force, map_size, cache_dir, delay, tile_dir, thumbs_dir)
     return counts
+
+
+def _generate_photo_map(dir_path, force, map_size, cache_dir, delay, tile_dir, thumbs_dir):
+    """One overview map for this album (.thumbs/_photo_map.jpg): an
+    unnumbered dot per GPS photo directly in dir_path, framed to their
+    bounding box, plus .thumbs/_photo_map.json
+    [{"file", "lat", "lon", "x", "y"}] (x/y = dot fractions) so HTML and
+    the Windows browser can draw clickable markers over the same image.
+    Only with a local tile set (no network tiles, same gate as the dir
+    map). Needs >=2 fixes; skipped when the file exists unless --force."""
+    if not tile_dir:
+        return
+    out_path = thumbs_dir / '_photo_map.jpg'
+    if out_path.exists() and not force:
+        return
+    points = []
+    for p in get_image_files(dir_path):
+        fix = gps_coords(p)
+        if fix and -90.0 <= fix[0] <= 90.0 and -180.0 <= fix[1] <= 180.0:
+            points.append((os.path.basename(p), fix[0], fix[1]))
+    if len(points) < 2:
+        return
+    img, missing, positions = render_dir_map(
+        points, map_size, cache_dir, delay, tile_dir, numbered=False)
+    if img is None:
+        print(f"  [WARN] {os.path.basename(dir_path.rstrip(os.sep))} photo map: "
+              f"{missing} tile(s) unavailable - not saved (rerun to retry)")
+        return
+    try:
+        thumbs_dir.mkdir(parents=True, exist_ok=True)
+        img.save(out_path, 'JPEG', quality=85, optimize=True)
+        (thumbs_dir / '_photo_map.json').write_text(json.dumps([
+            {"file": name, "lat": lat, "lon": lon, "x": round(fx, 5), "y": round(fy, 5)}
+            for (name, lat, lon), (fx, fy) in zip(points, positions)]), encoding='utf-8')
+    except OSError as e:
+        print(f"  [WARN] cannot save {out_path}: {e}")
+
+
+def _generate_dir_map(dir_path, force, map_size, cache_dir, delay, tile_dir, thumbs_dir):
+    """One overview map for this level (.thumbs/_dir_map.jpg): a dot per
+    immediate subdirectory that has a GPS fix, in get_subdirectories()
+    order (the HTML legend uses the same order). Only with a local tile
+    set; without --tile-dir the tiles would come from the network, which
+    the widen rule forbids. Skipped when the file already exists unless
+    --force (subdir GPS sets change rarely)."""
+    if not tile_dir:
+        return
+    out_path = thumbs_dir / '_dir_map.jpg'
+    if out_path.exists() and not force:
+        return
+    points = []
+    for sub in get_subdirectories(dir_path):
+        if not has_gallery_content(sub):
+            continue
+        fix = None
+        # Representative fix: the largest 0.5-degree cluster of GPS fixes
+        # under the subdir (first-fix was wrong for mixed albums, e.g.
+        # Paris dirs whose first fixes were London). No fixes -> no dot.
+        fixes = []
+        for root, _dirs, files in os.walk(sub):
+            for name in sorted(files):
+                if name.lower().endswith(('.jpg', '.jpeg', '.png', '.tiff', '.tif')):
+                    g = gps_coords(os.path.join(root, name))
+                    if g and -90.0 <= g[0] <= 90.0 and -180.0 <= g[1] <= 180.0:
+                        fixes.append(g)
+        if fixes:
+            clusters = {}
+            for g in fixes:
+                clusters.setdefault((round(g[0] * 2), round(g[1] * 2)), []).append(g)
+            fix = max(clusters.values(), key=len)[0]
+        if fix and -90.0 <= fix[0] <= 90.0 and -180.0 <= fix[1] <= 180.0:
+            points.append((os.path.basename(sub.rstrip(os.sep)), fix[0], fix[1]))
+    if len(points) < 2:
+        return
+    img, missing, _positions = render_dir_map(points, map_size, cache_dir, delay, tile_dir)
+    if img is None:
+        print(f"  [WARN] {os.path.basename(dir_path.rstrip(os.sep))} dir map: "
+              f"{missing} tile(s) unavailable - not saved (rerun to retry)")
+        return
+    try:
+        thumbs_dir.mkdir(parents=True, exist_ok=True)
+        img.save(out_path, 'JPEG', quality=85, optimize=True)
+        # Sidecar: dotted subdir names in dot order, so the HTML legend
+        # numbers exactly the dots (not every subdir).
+        (thumbs_dir / '_dir_map.json').write_text(
+            json.dumps([p[0] for p in points]), encoding='utf-8')
+    except OSError as e:
+        print(f"  [WARN] cannot save {out_path}: {e}")
 
 
 def generate_maps(root_path, force, map_size, width_near, width_mid, width_far, delay, cache_dir, tile_dir=None, output_root=None):

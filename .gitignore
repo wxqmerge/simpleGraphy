@@ -187,11 +187,15 @@ slideshow/obj/
 random/bin/
 random/dist/
 random/obj/
+browser/bin/
+browser/dist/
+browser/obj/
 # Self-contained app binaries kept beside install.exe so sendto_install is
 # portable on its own. Rebuilt with:
 #   dotnet publish slideshow -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 sendto_install/slideshow.exe
 sendto_install/random.exe
+sendto_install/browser.exe
 # Portable ExifTool for the undated-photo renames; install.exe unpacks it to
 # %USERPROFILE%\bin. From https://exiftool.org (Windows build by Oliver Betz).
 sendto_install/exiftool.zip

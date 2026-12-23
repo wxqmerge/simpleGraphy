@@ -28,6 +28,8 @@ elevated session of another user would silently target the wrong profile.
 | `uninstall.bat` | `%USERPROFILE%\bin` only — never SendTo |
 | `slideshow.exe` | `%USERPROFILE%\bin\slideshow\` |
 | `random.exe` | `%USERPROFILE%\bin\random\` |
+| `browser.exe` | `%USERPROFILE%\bin\browser\` |
+| `slideshow.bat` | **deleted** from both locations (superseded by `browser.exe`; `random.bat` now launches it with `--random`) |
 | `exiftool.zip` (unpacked) | `%USERPROFILE%\bin\exiftool.exe` + `%USERPROFILE%\bin\exiftool_files\` |
 | `organize_photos.bat` / `.ps1` | **deleted** from both locations (superseded by `rename_dates`) |
 
@@ -70,15 +72,20 @@ left/right click steps and copies the path; clicking pauses.
 
 ## Binaries
 
-**`slideshow.exe`, `random.exe`** — .NET 10 WinForms apps from `../slideshow` and
-`../random`, published **self-contained single-file**, so they run on a machine
-with no .NET installed. Each wrapper looks for its exe in this order:
+**`slideshow.exe`, `random.exe`, `browser.exe`** — .NET 10 WinForms apps from
+`../slideshow`, `../random` and `../browser`, published **self-contained
+single-file**, so they run on a machine with no .NET installed. `browser.exe`
+is the grid navigator (subdir cards + photo grid, Slideshow/Random/Map
+buttons; Esc from a show returns to the grid) and the one the wrappers
+point at now: `browser.bat` opens it plain, `random.bat` launches it with
+`--random`, and `slideshow.bat` was removed (the sequential show lives in
+the browser). Each wrapper looks for its exe in this order:
 
 1. `%USERPROFILE%\bin\<app>\<app>.exe` — normal case, after `install.exe`
 2. beside the `.bat` itself, i.e. this folder when run straight from a USB stick
 3. `<app>\dist\` beside the `.bat`
 4. `..\<app>\dist\` — a repo checkout, where `sendto_install` sits next to
-   `slideshow\` and `random\`
+   `slideshow\`, `random\` and `browser\`
 
 **`exiftool.zip`** — [ExifTool](https://exiftool.org) 13.64, Windows 64-bit build
 by Oliver Betz (ships Perl, so it needs no installer). `install.exe` unpacks it
@@ -99,8 +106,14 @@ powershell -ExecutionPolicy Bypass -File make_installer.ps1
 ```
 
 ```powershell
-# the two apps (needs the .NET 10 SDK); writes exactly one exe per app
+# the three apps (needs the .NET 10 SDK); writes exactly one exe per app
 dotnet publish slideshow -c Release -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true -p:DebugType=none -o sendto_install
+dotnet publish random -c Release -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true -p:DebugType=none -o sendto_install
+dotnet publish browser -c Release -r win-x64 --self-contained true `
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
   -p:EnableCompressionInSingleFile=true -p:DebugType=none -o sendto_install
 ```
