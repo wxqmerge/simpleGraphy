@@ -23,6 +23,7 @@ static class Program
     static bool helpOn = false;
     static bool hideMaps = false;          // M: snapshot squares on/off
     static bool hideText = false;          // T: overlay block on/off
+    static bool hideExif = false;          // X: EXIF block only on/off
     static double[]? gps = null;          // current photo's fix, for the G key
     static Image? mapNear;                // location snapshot trio (near /
     static Image? mapMid;                 // mid / far squares) for the current
@@ -45,6 +46,7 @@ static class Program
         "P                screenshot -> Pictures\\slideshow-shots",
         "M                hide / show the map tiles",
         "T                hide / show the overlay text",
+        "X                hide / show the EXIF info",
         "R                4 or 8 seconds per slide",
         "mouse            left next, right previous; clicking pauses and copies",
         "? or H           this panel",
@@ -167,6 +169,10 @@ static class Program
                     hideText = !hideText;
                     ShowStatus(hideText ? "overlay text hidden" : "overlay text shown");
                     break;
+                case Keys.X:
+                    hideExif = !hideExif;
+                    ShowStatus(hideExif ? "EXIF info hidden" : "EXIF info shown");
+                    break;
                 case Keys.R:
                     intervalMs = intervalMs == 4000 ? 8000 : 4000;
                     if (timer != null) timer.Interval = intervalMs;
@@ -201,7 +207,9 @@ static class Program
         var lines = new List<string>();
         lines.AddRange(PathLines(images[index]));
         lines.Add($"{index + 1}/{images.Count}");
-        lines.AddRange(infoParts);
+        // X hides only the EXIF block; path and counter stay (T clears all).
+        if (!hideExif)
+            lines.AddRange(infoParts);
         if (!isPlaying)
         {
             lines.Add("[PAUSED]");

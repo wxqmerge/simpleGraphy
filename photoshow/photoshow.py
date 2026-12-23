@@ -914,6 +914,7 @@ HELP_LINES = (
     'P                screenshot of the screen -> ~/Pictures/photoshow-shots',
     'M                hide / show the map tiles',
     'T                hide / show the overlay text',
+    'X                hide / show the EXIF info',
     'R                4 or 8 seconds per slide',
     'mouse            left next, right previous; clicking pauses and copies',
     '? or H           this panel',
@@ -1078,7 +1079,8 @@ def compose_maps_stack(canvas, maps, box):
 
 
 def render_frame(photo, path, index, total, info, paused, font, target, fill=False,
-                 root=None, help_on=False, maps=None, hide_text=False):
+                 root=None, help_on=False, maps=None, hide_text=False,
+                 hide_exif=False):
     """Place the photo inside `target` - letterboxed, or with `fill` cropped
     centred to the screen aspect - on black, then overlay text and the
     location snapshots, then the help panel last. Owner ruling 2026-12-19,
@@ -1094,8 +1096,11 @@ def render_frame(photo, path, index, total, info, paused, font, target, fill=Fal
     tw, th = target
     # T hides the whole overlay block - path, counter, EXIF and the paused
     # lines alike (owner 2026-12-19); the help panel is separate and stays.
+    # X hides only the EXIF block (the `info` lines), keeping path,
+    # counter and the paused lines - changeable mid-show like M/T.
+    exif_lines = [] if hide_exif else info
     lines = [] if hide_text else (
-        path_lines(path, root) + [f'{index + 1}/{total}'] + info)
+        path_lines(path, root) + [f'{index + 1}/{total}'] + exif_lines)
     if paused and not hide_text:
         lines.append('[PAUSED]')
         lines.append('? = help')
@@ -1554,6 +1559,7 @@ def main(argv=None):
     help_on = False
     hide_maps = False
     hide_text = False
+    hide_exif = False
     last = time.monotonic()
     last_poke = 0.0
     poke_at = 0.0
@@ -1658,7 +1664,7 @@ def main(argv=None):
         return render_frame(photo, images[pos], pos, len(images), info,
                             not is_playing, font, (sw, sh), fill_mode, root,
                             help_on, None if hide_maps else maps,
-                            hide_text=hide_text)
+                            hide_text=hide_text, hide_exif=hide_exif)
 
     def draw():
         frame = current_frame()
@@ -1843,6 +1849,11 @@ def main(argv=None):
                 elif key in (116,):                     # 't' - overlay text on/off
                     hide_text = not hide_text
                     print('  overlay text %s' % ('hidden' if hide_text else 'shown'),
+                          flush=True)
+                    draw()
+                elif key in (120,):                     # 'x' - EXIF block on/off
+                    hide_exif = not hide_exif
+                    print('  EXIF info %s' % ('hidden' if hide_exif else 'shown'),
                           flush=True)
                     draw()
                 elif key in (114,):                     # 'r' - 4 s or 8 s per slide
